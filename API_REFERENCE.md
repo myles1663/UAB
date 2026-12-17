@@ -807,7 +807,7 @@ Check if error matches retryable patterns.
 
 ## CLI Commands
 
-All commands output JSON. Usage: `node dist/uab/cli.js <command> [args]`
+Run `npx uab <command> [args]` after a local npm install or `node dist/cli.js <command> [args]` from a built checkout.
 
 ### Smart Discovery Commands
 

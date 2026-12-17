@@ -2,7 +2,7 @@
 
 All notable changes to Universal App Bridge will be documented in this file.
 
-## [Unreleased]
+## v1.4.0
 
 ### Lancelot compatibility
 - Added local JSON-RPC support through `uab-daemon`, signed action grants and shared risk classifications. Local permissions remain the default without an authority key.
@@ -10,6 +10,15 @@ All notable changes to Universal App Bridge will be documented in this file.
 - Added Excel readiness and workbook verification through the library, CLI and HTTP server.
 - Preserved the standalone Chrome extension bridge and added composite queries to the service. Workflows stop on denied actions.
 - See the [comparison and validation notes](docs/lancelot-parity.md) for test coverage and operational differences.
+
+### Upgrading
+
+- Install with `npm install universal-app-bridge@1.4.0`. Use `npx uab help` to verify the installed version.
+- Local policy remains the default. Setting `UAB_AUTHORITY_GRANT_SECRET` enables enforcement. Issue a separate grant for each governed step.
+- Review the [risk manifest](data/action-risk.json) if you block destructive operations. The classification now includes window management and unknown actions.
+- A failed action may be retried through another connection. Verify the application's state before repeating an irreversible operation.
+
+## v1.3.1
 
 ### Added
 - First-class framework hook inventory via `src/hooks.ts`, plus public connector and server exposure through `hookInventory()`, `signatureInventory()`, `concertoInventory()`, and `/info`.

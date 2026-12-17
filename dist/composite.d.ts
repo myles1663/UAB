@@ -15,7 +15,7 @@
  *   - Vision is complementary (verification, complex visuals), not primary
  *   - Every extra tool closes another gap — use ALL of them
  *
- * SPDX-License-Identifier: BUSL-1.1
+ * See the standalone UAB license in the root LICENSE file.
  * Licensor: Myles Russell Hamilton
  */
 import type { UIElement, ActionType, ActionResult, AppState } from './types.js';
