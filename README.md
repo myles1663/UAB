@@ -1,12 +1,25 @@
 # Universal App Bridge (UAB)
 
-[![Tests](https://github.com/myles1663/UAB/actions/workflows/test-metrics.yml/badge.svg)](https://github.com/myles1663/UAB/actions/workflows/test-metrics.yml) [![Version](https://img.shields.io/badge/version-1.3.1-blue)]() [![License](https://img.shields.io/badge/license-BSL%201.1-blue)]() [![Node](https://img.shields.io/badge/node-%3E%3D18-green)]() [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue)]()
+[![Tests](https://github.com/myles1663/UAB/actions/workflows/test-metrics.yml/badge.svg)](https://github.com/myles1663/UAB/actions/workflows/test-metrics.yml) [![Version](https://img.shields.io/badge/version-1.4.0-blue)](https://www.npmjs.com/package/universal-app-bridge) [![License](https://img.shields.io/badge/license-see%20terms-blue)](LICENSE) [![Node](https://img.shields.io/badge/node-%3E%3D18-green)]() [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue)]()
 
-**Smart function discovery and framework-level desktop app control for AI agents.**
+Universal App Bridge (UAB) lets AI agents discover desktop applications, inspect their controls and perform actions through a Node.js library, CLI, HTTP server or JSON-RPC daemon. Windows provides the widest coverage, including UI Automation and Excel COM.
 
-UAB doesn't just automate apps — it **discovers**, **identifies**, **learns**, and **remembers** how to control every application on your system. The first time it sees an app, it figures out what framework it uses, which control method works best, and stores that knowledge for instant recall. Every subsequent interaction is faster and smarter.
+## Install from npm
 
-The runtime also exposes its discovery model directly. Embedding systems can inspect the registered framework hooks, framework-detection signatures, Concerto method inventory, and per-operation control plans instead of treating UAB as a black box.
+```sh
+npm install universal-app-bridge@1.4.0
+npx uab help
+```
+
+Use `npx uab` for the CLI examples below when installing locally. To make both `uab` and `uab-daemon` available on your PATH, install with `npm install -g universal-app-bridge@1.4.0`.
+
+## What's new in 1.4.0
+
+- Inspect how connection health, available methods and task preferences affect the planner's recommendation.
+- Use the local JSON-RPC daemon and optionally require signed grants for sensitive reads and actions that change application state.
+- Check Excel availability with `npx uab excel-probe`. Preview the workbook benchmark with `npx uab excel-benchmark --rows 250 --dry-run`.
+
+See the [release notes](CHANGELOG.md) and [API reference](API_REFERENCE.md).
 
 ## Local development
 
@@ -19,26 +32,15 @@ node dist/cli.js excel-benchmark --rows 250 --dry-run
 
 Use `npm run daemon` for the local JSON-RPC bridge on port 7900. Use `node dist/cli.js serve` for HTTP on port 3100. Both bind to loopback by default. The [Lancelot comparison](docs/lancelot-parity.md) covers the planner, fallback behavior, signed grants and live test requirements.
 
-## One-Click Install
+## Desktop installer
 
-UAB ships as a packaged installer. Run it once and every AI agent on the machine gets native desktop control.
+The Electron installer is a separate project in the [GitHub repository](https://github.com/myles1663/UAB/tree/main/installer). To run it from a checkout, complete the local development steps above, then run the following commands.
 
-```bash
-# GUI installer (recommended)
-cd installer && npm install && npx electron src/main.js
-
-# CLI install (for terminal users)
-uab-bridge install
+```sh
+cd installer
+npm ci
+npm start
 ```
-
-The installer:
-- Starts UABServer as a system service (auto-starts on boot)
-- Installs the Chrome extension for browser bridge
-- Writes skill files for Claude Co-work AND Claude Code
-- Generates an API key for authenticated access
-- Detects host network for VM accessibility
-
-Works with: Claude Co-work, Claude Code CLI, Claude Code Desktop, and any agent that can make HTTP calls.
 
 ## The Core Innovation: Smart Function Discovery
 
@@ -660,12 +662,12 @@ UAB works even when running in Session 0 (SSH, Windows Services). It automatical
 
 | Document | What's Inside |
 |----------|--------------|
-| [**ARCHITECTURE.md**](ARCHITECTURE.md) | Smart discovery pipeline, cascade routing, plugin architecture, data flow |
+| [**ARCHITECTURE.md**](https://github.com/myles1663/UAB/blob/main/ARCHITECTURE.md) | Smart discovery pipeline, cascade routing, plugin architecture, data flow |
 | [**GETTING_STARTED.md**](GETTING_STARTED.md) | Install → scan → discover → connect → control walkthrough |
 | [**API_REFERENCE.md**](API_REFERENCE.md) | Every method, parameter, and return type for UABConnector & AppRegistry |
-| [**SUPPORTED_APPLICATIONS.md**](SUPPORTED_APPLICATIONS.md) | Tested apps with specific operations and benchmarks |
+| [**SUPPORTED_APPLICATIONS.md**](https://github.com/myles1663/UAB/blob/main/SUPPORTED_APPLICATIONS.md) | Tested apps with specific operations and benchmarks |
 | [**SECURITY.md**](SECURITY.md) | Trust boundaries, permission model, audit trail |
-| [**CONTRIBUTING.md**](CONTRIBUTING.md) | How to contribute, write plugins, code standards |
+| [**CONTRIBUTING.md**](https://github.com/myles1663/UAB/blob/main/CONTRIBUTING.md) | How to contribute, write plugins, code standards |
 | [**CHANGELOG.md**](CHANGELOG.md) | Version history |
 
 ## Key Numbers
@@ -677,7 +679,6 @@ UAB works even when running in Session 0 (SSH, Windows Services). It automatical
 | Element types | **32** normalized types |
 | Action types | **61** (UI + keyboard + window + Office + browser) |
 | CLI commands | **20+** (all JSON output) |
-| Source files | **30** TypeScript files (~11,700 LOC) |
 | Apps detected | **79+** on typical Windows desktop |
 | Registry lookup | **O(1)** via dual-indexed Maps |
 
@@ -705,14 +706,8 @@ Hook into the framework, own the interface.
 
 ## License
 
-Universal App Bridge is licensed under the **Business Source License 1.1**.
+The [UAB license](LICENSE) covers the entire standalone UAB 1.4.0 codebase, including code adapted from Lancelot. It includes the additional use grant and patent notice. Section 2 lists the conditions for personal, academic, evaluation, open source and Lancelot ecosystem use.
 
-**Permitted:** Personal use, academic research, evaluation, testing, open source projects.
+The scale deployment threshold is **more than 25 unique end users or devices**. Separate restrictions apply to commercial products and services, competing products and qualifying internal use at companies with more than 25 employees. Review Section 2 before deploying.
 
-**Requires commercial license:** Commercial agent runtimes, SaaS platforms, enterprise internal use (25+ employees), competing products, and deployments to 5+ users/devices.
-
-**Patent notice:** This software is subject to pending patent applications. The Change Date license conversion does not grant patent rights beyond those stated in the License.
-
-Each version converts to Apache 2.0 four years after release.
-
-See [LICENSE](./LICENSE) for full terms.
+UAB's change license is Apache 2.0. The four-year period applies separately to each version.

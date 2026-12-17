@@ -31,7 +31,11 @@ node scripts/compare-lancelot.mjs ../lancelot/packages/uab
 - The JSON-RPC daemon binds to `127.0.0.1:7900`. It expects local clients with JSON requests. A client in a separate VM or container may need a host-side connection. The HTTP server remains a separate interface.
 - Issue a separate grant for every governed step. A chain-level approval alone cannot authorize the individual operations. The Python policy engine, approvals and receipt storage stay in Lancelot.
 - Replay detection is per permission manager and resets with a new process. A route failure can lead to a second attempt within one authorized request. For irreversible operations, check the application's state if the first attempt has an uncertain outcome.
-- The standalone package keeps its npm identity, installer, vision dependency, PowerShell output parsing and Blender workflows. The [standalone license](../LICENSE) and [embedded source notice](LANCELOT-LICENSE) have different use and conversion terms. Review those before distributing a combined release.
+- The standalone package keeps its npm identity, installer, vision dependency, PowerShell output parsing and Blender workflows.
+
+## License and attribution
+
+Copyright © 2026 Myles Russell Hamilton. The [standalone UAB license](../LICENSE) covers all UAB code in version 1.4.0, including the changes adapted from the Lancelot package linked above. The original Lancelot project retains its own license. Third-party dependencies retain their respective licenses.
 
 ## Windows validation still needed
 

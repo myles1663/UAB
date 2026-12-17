@@ -11,59 +11,47 @@ Step-by-step guide: install UAB, discover your apps, and control your first desk
 
 ## Installation
 
-### Option 1: GUI Installer (Recommended)
-```bash
-cd installer
-npm install
-npx electron src/main.js
-```
-The installer handles everything: service setup, Chrome extension, skill files, API key.
+Install the package in your project, then verify the command line tools.
 
-### Option 2: CLI Install
-```bash
-npm install
-npm run build
-node dist/cli.js install
+```sh
+npm install universal-app-bridge@1.4.0
+npx uab help
+npx uab excel-probe
 ```
 
-### Option 3: Manual Setup
-```bash
-npm install
-npm run build
-node dist/cli.js serve --host 0.0.0.0 --port 3100 --api-key YOUR_KEY
+The probe reports whether Windows Excel COM is available. A negative result on macOS or Linux is expected.
+
+### Optional HTTP server
+
+The HTTP examples below use a local server. Replace `YOUR_KEY` in the examples with a private API key. Start the server in one terminal and run the requests in another.
+
+```sh
+npx uab serve --host 127.0.0.1 --port 3100 --api-key YOUR_KEY
 ```
 
 ## Quick Start
 
 ```bash
 # Check server health (no auth needed)
-curl http://localhost:3100/health
+curl http://127.0.0.1:3100/health
 
 # Scan for apps (auth required)
-curl -X POST http://localhost:3100/scan -H "X-API-Key: YOUR_KEY"
+curl -X POST http://127.0.0.1:3100/scan -H "X-API-Key: YOUR_KEY"
 
 # Connect to an app
-curl -X POST http://localhost:3100/connect -H "X-API-Key: YOUR_KEY" -H "Content-Type: application/json" -d '{"target":"notepad"}'
+curl -X POST http://127.0.0.1:3100/connect -H "X-API-Key: YOUR_KEY" -H "Content-Type: application/json" -d '{"target":"notepad"}'
 ```
-
-## Verify Installation
-
-```bash
-node dist/uab/cli.js help
-```
-
-You should see a list of all available CLI commands with descriptions.
 
 ---
 
 ## The Smart Discovery Walkthrough
 
-### Step 3: Scan the System
+### 1. Scan the System
 
 This is where the magic starts. Open Notepad (or any application), then:
 
 ```bash
-node dist/uab/cli.js scan
+npx uab scan
 ```
 
 UAB performs the full Smart Function Discovery pipeline:
@@ -115,22 +103,22 @@ Output:
 - Everything was registered in `data/uab-profiles/registry.json`
 - This knowledge persists across sessions
 
-### Step 4: View Known Apps (Instant Recall)
+### 2. View Known Apps (Instant Recall)
 
 Now that UAB has scanned once, it remembers everything:
 
 ```bash
-node dist/uab/cli.js apps
+npx uab apps
 ```
 
 This returns the full registry **instantly** (no scan needed). The data comes from the in-memory Map, backed by `registry.json`.
 
-### Step 5: Smart Find
+### 3. Smart Find
 
 Search for an app by name — the registry is checked first:
 
 ```bash
-node dist/uab/cli.js find notepad
+npx uab find notepad
 ```
 
 Output:
@@ -157,16 +145,16 @@ Output:
 
 First `find()` after a `scan()` is always instant. If you search for an app UAB hasn't seen before, it live-detects it and registers it for next time.
 
-### Step 6: Connect
+### 4. Connect
 
 Connect to Notepad. UAB selects the best control method automatically:
 
 ```bash
 # By name (fuzzy match)
-node dist/uab/cli.js connect notepad
+npx uab connect notepad
 
 # Or by PID (exact)
-node dist/uab/cli.js connect 12340
+npx uab connect 12340
 ```
 
 Output:
@@ -190,46 +178,46 @@ Output:
 5. Registry updated with `preferredMethod: "win-uia"` → **learning!**
 6. Element tree enumerated → 15 elements found
 
-### Step 7: Explore the UI Tree
+### 5. Explore the UI Tree
 
 See what elements are available:
 
 ```bash
-node dist/uab/cli.js enumerate 12340
+npx uab enumerate 12340
 ```
 
 Returns a flattened list of all UI elements with IDs, types, labels, and available actions. Use `--depth 2` to limit tree depth.
 
-### Step 8: Find Specific Elements
+### 6. Find Specific Elements
 
 Search for elements by type and/or label:
 
 ```bash
 # Find all buttons
-node dist/uab/cli.js query 12340 --type button
+npx uab query 12340 --type button
 
 # Find the text area
-node dist/uab/cli.js query 12340 --type textarea
+npx uab query 12340 --type textarea
 
 # Find by label
-node dist/uab/cli.js query 12340 --label "File"
+npx uab query 12340 --label "File"
 ```
 
 Results are cached for 3 seconds — repeated queries are instant.
 
-### Step 9: Take Action
+### 7. Take Action
 
 Interact with the app:
 
 ```bash
 # Type text into the editor
-node dist/uab/cli.js act 12340 <textareaId> type --text "Hello from UAB!"
+npx uab act 12340 <textareaId> type --text "Hello from UAB!"
 
 # Send a keyboard shortcut
-node dist/uab/cli.js hotkey 12340 ctrl+a   # Select all
+npx uab hotkey 12340 ctrl+a   # Select all
 
 # Take a screenshot
-node dist/uab/cli.js screenshot 12340 --output notepad.png
+npx uab screenshot 12340 --output notepad.png
 ```
 
 Replace `<textareaId>` with the actual element ID from enumerate/query results.
@@ -239,22 +227,22 @@ Each action is:
 - **Audit-logged** (timestamp, PID, action, element, risk level)
 - **Cache-invalidating** (mutating actions clear the element cache)
 
-### Step 10: Window Management
+### 8. Window Management
 
 ```bash
-node dist/uab/cli.js window 12340 maximize
-node dist/uab/cli.js window 12340 minimize
-node dist/uab/cli.js window 12340 restore
-node dist/uab/cli.js window 12340 move --x 100 --y 100
-node dist/uab/cli.js window 12340 resize --width 800 --height 600
+npx uab window 12340 maximize
+npx uab window 12340 minimize
+npx uab window 12340 restore
+npx uab window 12340 move --x 100 --y 100
+npx uab window 12340 resize --width 800 --height 600
 ```
 
-### Step 11: View the Registry (Persistent Knowledge)
+### 9. View the Registry (Persistent Knowledge)
 
 See everything UAB has learned:
 
 ```bash
-node dist/uab/cli.js profiles
+npx uab profiles
 ```
 
 Shows all registered apps with their full profiles — framework, confidence, preferred method, last seen timestamp. This data survives restarts.
@@ -296,7 +284,8 @@ async function main() {
   // Interact
   const textAreas = await uab.query(conn.pid, { type: 'textarea' });
   if (textAreas.length > 0) {
-    await uab.act(conn.pid, textAreas[0].id, 'type', { text: 'Hello from UAB!' });
+    const action = await uab.act(conn.pid, textAreas[0].id, 'type', { text: 'Hello from UAB!' });
+    if (!action.success) throw new Error(action.error);
     console.log('Typed text successfully');
   }
 
@@ -323,7 +312,7 @@ Add this to your agent's system prompt or CLAUDE.md:
 
 ```
 You have access to the Universal App Bridge (UAB) CLI for controlling desktop apps.
-UAB CLI: node dist/uab/cli.js <command>
+UAB CLI: npx uab <command>
 
 Smart Discovery Commands:
   scan                    Scan system, identify all apps and frameworks
@@ -377,31 +366,31 @@ If your agent runs on a different machine or in a container, start UAB as an HTT
 
 ```bash
 # Start the server (localhost only, port 3100)
-uab serve
+npx uab serve
 
 # With authentication
-uab serve --port 3100 --api-key my-secret-key
+npx uab serve --port 3100 --api-key my-secret-key
 
 # Bind to all interfaces (for remote access — use with caution)
-uab serve --host 0.0.0.0 --api-key my-secret-key
+npx uab serve --host 0.0.0.0 --api-key my-secret-key
 ```
 
 ### Making API Calls
 
 ```bash
 # Health check
-curl http://localhost:3100/health
+curl http://127.0.0.1:3100/health
 
 # Scan for apps
-curl -X POST http://localhost:3100/scan
+curl -X POST http://127.0.0.1:3100/scan
 
 # Find and connect to an app
-curl -X POST http://localhost:3100/find -d '{"query":"notepad"}'
-curl -X POST http://localhost:3100/connect -d '{"target":"notepad"}'
+curl -X POST http://127.0.0.1:3100/find -d '{"query":"notepad"}'
+curl -X POST http://127.0.0.1:3100/connect -d '{"target":"notepad"}'
 
 # Query and interact
-curl -X POST http://localhost:3100/query -d '{"pid":1234,"selector":{"type":"button"}}'
-curl -X POST http://localhost:3100/act -d '{"pid":1234,"elementId":"btn_1","action":"click"}'
+curl -X POST http://127.0.0.1:3100/query -d '{"pid":1234,"selector":{"type":"button"}}'
+curl -X POST http://127.0.0.1:3100/act -d '{"pid":1234,"elementId":"btn_1","action":"click"}'
 ```
 
 ### Programmatic Server Usage
@@ -464,6 +453,6 @@ UAB auto-tunes for desktop, server (SSH/service), and container environments —
 ## Next Steps
 
 - [**API Reference**](API_REFERENCE.md) — Every method, parameter, and return type
-- [**Architecture**](ARCHITECTURE.md) — Smart discovery pipeline internals
-- [**Supported Applications**](SUPPORTED_APPLICATIONS.md) — Tested apps and operations
-- [**Design Decisions**](docs/design-decisions.md) — Why UAB works the way it does
+- [**Architecture**](https://github.com/myles1663/UAB/blob/main/ARCHITECTURE.md) — Smart discovery pipeline internals
+- [**Supported Applications**](https://github.com/myles1663/UAB/blob/main/SUPPORTED_APPLICATIONS.md) — Tested apps and operations
+- [**Design Decisions**](https://github.com/myles1663/UAB/blob/main/docs/design-decisions.md) — Why UAB works the way it does
