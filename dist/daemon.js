@@ -1,0 +1,437 @@
+#!/usr/bin/env node
+/**
+ * UAB daemon - JSON-RPC compatibility bridge for Lancelot.
+ *
+ * Lancelot's Python provider still speaks JSON-RPC over port 7900.
+ * The standalone UAB runtime has moved toward connector/server APIs,
+ * so this daemon keeps the old transport contract while exposing the
+ * newer connector-backed capabilities behind it.
+ */
+import http from 'node:http';
+import { pathToFileURL } from 'node:url';
+import { UABConnector } from './connector.js';
+import { detectEnvironment } from './environment.js';
+import { createLogger } from './logger.js';
+import { realpathSync } from 'node:fs';
+import { ChainExecutor } from './chains.js';
+import { VERSION } from './package-info.js';
+const log = createLogger('uab-daemon');
+const HOST = '127.0.0.1';
+const DEFAULT_PORT = 7900;
+const SUPPORTED_FRAMEWORKS = [
+    'electron', 'browser', 'qt5', 'qt6', 'gtk3', 'gtk4',
+    'wpf', 'winui', 'dotnet', 'flutter',
+    'java-swing', 'javafx', 'office',
+];
+const STANDALONE_FEATURES = [
+    'scan',
+    'apps',
+    'find',
+    'focused',
+    'findByPath',
+    'watchChanges',
+    'atomicChain',
+    'smartInvoke',
+];
+const args = process.argv.slice(2);
+const portIdx = args.indexOf('--port');
+const PORT = portIdx >= 0 ? parseInt(args[portIdx + 1], 10) : DEFAULT_PORT;
+function rpcOk(id, result) {
+    return JSON.stringify({ jsonrpc: '2.0', result, id });
+}
+function rpcErr(id, code, message) {
+    return JSON.stringify({ jsonrpc: '2.0', error: { code, message }, id });
+}
+function profileToDetectedApp(profile) {
+    return {
+        pid: profile.pid ?? 0,
+        name: profile.name,
+        path: profile.path ?? profile.executable,
+        framework: profile.framework,
+        confidence: profile.confidence,
+        windowTitle: profile.windowTitle,
+        connectionInfo: profile.connectionInfo,
+    };
+}
+function profilesToDetectedApps(profiles) {
+    return profiles.map(profileToDetectedApp);
+}
+function connectionToLegacyResult(info) {
+    return {
+        success: true,
+        pid: info.pid,
+        name: info.name,
+        framework: info.framework,
+        connectionMethod: info.method,
+        elementCount: info.elementCount,
+    };
+}
+async function ensureConnected(connector, pid) {
+    if (!connector.isConnected(pid)) {
+        await connector.connect(pid);
+    }
+}
+async function dispatchCommon(method, params, deps) {
+    const { connector, legacyService } = deps;
+    // Dedicated RPCs carry the grant alongside pid. act() uses nested params.
+    const actionParams = { ...params.params };
+    if (params.uabAuthorityGrant !== undefined) {
+        actionParams.uabAuthorityGrant = params.uabAuthorityGrant;
+    }
+    if (params.pid !== undefined && (!Number.isSafeInteger(params.pid) || Number(params.pid) <= 0)) {
+        throw Object.assign(new Error('Expected a positive integer pid'), { code: -32602 });
+    }
+    switch (method) {
+        case 'ping':
+            return { pong: true, timestamp: Date.now() };
+        case 'version':
+            return { version: VERSION, name: 'Universal App Bridge' };
+        case 'environment':
+            return detectEnvironment();
+        case 'status':
+        case 'getStatus': {
+            const connections = connector.getConnections();
+            return {
+                version: VERSION,
+                running: connector.running,
+                connectedApps: connections.length,
+                supportedFrameworks: SUPPORTED_FRAMEWORKS,
+                standaloneFeatures: STANDALONE_FEATURES,
+                transport: 'json-rpc-compat',
+                connections,
+            };
+        }
+        case 'scan': {
+            const profiles = await connector.scan(Boolean(params.electronOnly));
+            return {
+                count: profiles.length,
+                apps: profilesToDetectedApps(profiles),
+            };
+        }
+        case 'apps':
+            return connector.apps();
+        case 'find': {
+            const query = params.query;
+            if (!query) {
+                throw new Error('find requires "query" parameter');
+            }
+            const profiles = await connector.find(query);
+            return {
+                query,
+                count: profiles.length,
+                apps: profilesToDetectedApps(profiles),
+            };
+        }
+        case 'detect':
+        case 'detect.all':
+            return profilesToDetectedApps(await connector.scan(false));
+        case 'detect.electron':
+            return profilesToDetectedApps(await connector.scan(true));
+        case 'detect.byPid': {
+            const profile = await connector.inspectPid(params.pid);
+            return profile ? profileToDetectedApp(profile) : null;
+        }
+        case 'detect.byName': {
+            const name = params.name;
+            if (!name) {
+                throw new Error('detect.byName requires "name" parameter');
+            }
+            return profilesToDetectedApps(await connector.find(name));
+        }
+        case 'connect': {
+            let target;
+            if (params.app) {
+                const app = params.app;
+                target = app.pid || app.name;
+            }
+            else if (params.pid !== undefined) {
+                target = params.pid;
+            }
+            else if (params.name) {
+                target = params.name;
+            }
+            if (target === undefined || target === '') {
+                throw new Error('connect requires "pid", "name", or "app" parameter');
+            }
+            return connectionToLegacyResult(await connector.connect(target));
+        }
+        case 'disconnect':
+            await connector.disconnect(params.pid);
+            return { disconnected: true };
+        case 'disconnectAll':
+            await connector.disconnectAll();
+            return { disconnected: true };
+        case 'connections':
+            return connector.getConnections();
+        case 'enumerate': {
+            const pid = params.pid;
+            await ensureConnected(connector, pid);
+            return connector.enumerate(pid);
+        }
+        case 'query': {
+            const pid = params.pid;
+            await ensureConnected(connector, pid);
+            return connector.query(pid, (params.selector ?? {}));
+        }
+        case 'act': {
+            const pid = params.pid;
+            await ensureConnected(connector, pid);
+            return connector.act(pid, params.elementId || '', params.action, actionParams);
+        }
+        case 'state': {
+            const pid = params.pid;
+            await ensureConnected(connector, pid);
+            return connector.state(pid);
+        }
+        case 'keypress': {
+            const pid = params.pid;
+            await ensureConnected(connector, pid);
+            return connector.keypress(pid, params.key, actionParams);
+        }
+        case 'hotkey': {
+            const pid = params.pid;
+            await ensureConnected(connector, pid);
+            return connector.hotkey(pid, params.keys, actionParams);
+        }
+        case 'minimize': {
+            const pid = params.pid;
+            await ensureConnected(connector, pid);
+            return connector.window(pid, 'minimize', actionParams);
+        }
+        case 'maximize': {
+            const pid = params.pid;
+            await ensureConnected(connector, pid);
+            return connector.window(pid, 'maximize', actionParams);
+        }
+        case 'restore': {
+            const pid = params.pid;
+            await ensureConnected(connector, pid);
+            return connector.window(pid, 'restore', actionParams);
+        }
+        case 'closeWindow': {
+            const pid = params.pid;
+            await ensureConnected(connector, pid);
+            return connector.window(pid, 'close', actionParams);
+        }
+        case 'moveWindow': {
+            const pid = params.pid;
+            await ensureConnected(connector, pid);
+            return connector.window(pid, 'move', {
+                ...actionParams,
+                x: params.x,
+                y: params.y,
+            });
+        }
+        case 'resizeWindow': {
+            const pid = params.pid;
+            await ensureConnected(connector, pid);
+            return connector.window(pid, 'resize', {
+                ...actionParams,
+                width: params.width,
+                height: params.height,
+            });
+        }
+        case 'screenshot': {
+            const pid = params.pid;
+            await ensureConnected(connector, pid);
+            return connector.screenshot(pid, params.outputPath, actionParams);
+        }
+        case 'chain':
+            await ensureConnected(connector, params.pid);
+            return legacyService.executeChain(params);
+        case 'health':
+            return connector.healthSummary();
+        case 'cacheStats':
+            return connector.cacheStats();
+        case 'auditLog':
+            return connector.auditLog(params.limit || 50);
+        case 'checkHealth':
+            await connector.runHealthChecks();
+            return { checked: true };
+        case 'spatialMap': {
+            const pid = params.pid;
+            await ensureConnected(connector, pid);
+            return connector.spatialMap(pid, params.options);
+        }
+        case 'textMap': {
+            const pid = params.pid;
+            await ensureConnected(connector, pid);
+            return {
+                text: await connector.textMap(pid, params.format || 'detailed'),
+                timing: 0,
+            };
+        }
+        case 'findByDescription': {
+            const pid = params.pid;
+            await ensureConnected(connector, pid);
+            return connector.findByDescription(pid, params.description);
+        }
+        case 'focused':
+            return connector.focused(params.pid);
+        case 'findByPath': {
+            const pid = params.pid;
+            const selector = {
+                path: params.path,
+                name: params.name,
+                parent: params.parent,
+                type: params.type,
+                occurrence: params.occurrence,
+            };
+            const elements = await connector.findByPath(pid, selector);
+            return { pid, count: elements.length, elements };
+        }
+        case 'watch':
+        case 'watchChanges': {
+            const pid = params.pid;
+            const durationMs = params.durationMs || 3000;
+            const pollMs = params.pollMs || 200;
+            const events = await connector.watchChanges(pid, durationMs, pollMs);
+            return { pid, eventCount: events.length, events };
+        }
+        case 'atomic':
+        case 'atomicChain': {
+            const pid = params.pid;
+            const steps = params.steps;
+            if (!Array.isArray(steps) || steps.length === 0) {
+                throw new Error('atomicChain requires "steps" array');
+            }
+            await ensureConnected(connector, pid);
+            const label = params.label || 'atomic-chain';
+            return {
+                pid,
+                label,
+                ...(await connector.atomicChain({ pid, steps, label })),
+            };
+        }
+        case 'smartInvoke': {
+            const pid = params.pid;
+            const name = params.name;
+            if (!pid || !name) {
+                throw new Error('smartInvoke requires "pid" and "name" parameters');
+            }
+            return {
+                pid,
+                name,
+                ...await connector.smartInvoke(pid, name, {
+                    parent: params.parent,
+                    type: params.type,
+                    occurrence: params.occurrence,
+                }, actionParams),
+            };
+        }
+        default:
+            throw Object.assign(new Error(`Unknown method: ${method}`), { code: -32601 });
+    }
+}
+export function createRpcDispatcher(deps) {
+    return (method, params) => dispatchCommon(method, params, deps);
+}
+const connector = new UABConnector({
+    persistent: true,
+    extensionBridge: process.env.UAB_ENABLE_EXTENSION_BRIDGE === '1',
+});
+// Reuse the active routes and permission manager for legacy chain calls.
+const chains = new ChainExecutor(connector);
+const dispatch = createRpcDispatcher({
+    connector,
+    legacyService: { executeChain: chain => chains.execute(chain) },
+});
+const server = http.createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+            status: 'ok',
+            running: connector.running,
+            connectorRunning: connector.running,
+            legacyServiceRunning: connector.running,
+            version: VERSION,
+        }));
+        return;
+    }
+    if (req.method !== 'POST') {
+        res.writeHead(405, { 'Content-Type': 'application/json' });
+        res.end(rpcErr(null, -32600, 'Only POST requests accepted'));
+        return;
+    }
+    if (req.headers.origin || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(rpcErr(null, -32600, 'Expected a local JSON-RPC client'));
+        return;
+    }
+    const chunks = [];
+    let bytes = 0;
+    req.on('data', (chunk) => {
+        if (res.writableEnded)
+            return;
+        bytes += chunk.length;
+        if (bytes > 1024 * 1024) {
+            res.writeHead(413, { 'Content-Type': 'application/json' });
+            res.end(rpcErr(null, -32600, 'Request too large'));
+            return;
+        }
+        chunks.push(chunk);
+    });
+    req.on('end', async () => {
+        if (res.writableEnded)
+            return;
+        const body = Buffer.concat(chunks).toString('utf8');
+        let id = null;
+        try {
+            const rpc = JSON.parse(body);
+            id = rpc.id ?? null;
+            if (!rpc.method || typeof rpc.method !== 'string') {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(rpcErr(id, -32600, 'Missing or invalid "method" field'));
+                return;
+            }
+            const result = await dispatch(rpc.method, (rpc.params ?? {}));
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(rpcOk(id, result));
+        }
+        catch (err) {
+            const code = typeof err.code === 'number'
+                ? err.code
+                : -32000;
+            const message = err instanceof Error ? err.message : 'Internal error';
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(rpcErr(id, code, message));
+        }
+    });
+});
+async function startup() {
+    log.info('starting_uab_daemon', { version: VERSION, host: HOST, port: PORT });
+    log.info('starting_connector_runtime');
+    await connector.start();
+    server.listen(PORT, HOST, () => {
+        const address = server.address();
+        const port = typeof address === 'object' && address ? address.port : PORT;
+        log.info('uab_daemon_listening', { url: `http://${HOST}:${port}` });
+        log.info('accepting_json_rpc_requests');
+    });
+}
+async function shutdown(signal) {
+    log.info('shutting_down_uab_daemon', { signal });
+    server.close();
+    await connector.stop();
+    log.info('uab_daemon_stopped');
+    process.exit(0);
+}
+function isEntrypoint() {
+    const entry = process.argv[1];
+    return Boolean(entry) && import.meta.url === pathToFileURL(realpathSync(entry)).href;
+}
+if (isEntrypoint()) {
+    process.on('SIGINT', () => {
+        void shutdown('SIGINT');
+    });
+    process.on('SIGTERM', () => {
+        void shutdown('SIGTERM');
+    });
+    startup().catch((err) => {
+        log.error('failed_to_start_uab_daemon', {
+            error: err instanceof Error ? err.message : String(err),
+        });
+        process.exit(1);
+    });
+}
+//# sourceMappingURL=daemon.js.map

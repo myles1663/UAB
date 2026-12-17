@@ -4,8 +4,8 @@
  * The fastest, most capable method of computer use.
  *
  * Combines ALL available data sources in speed-priority order:
- *   1. UIA Tree     (⚡ instant) — element IDs, types, states, structure
- *   2. Bounding Rects (⚡ instant) — spatial positions, sizes → spatial map
+ *   1. UIA Tree     (⚡ direct) — element IDs, types, states, structure
+ *   2. Bounding Rects (⚡ direct) — spatial positions, sizes → spatial map
  *   3. Text Reading  (⚡ fast) — TextPattern/ValuePattern content extraction
  *   4. Vision        (🐌 slow) — screenshot + Claude Vision (ONLY when needed)
  *
@@ -14,11 +14,19 @@
  *   - The spatial map REPLACES screenshots in most cases
  *   - Vision is complementary (verification, complex visuals), not primary
  *   - Every extra tool closes another gap — use ALL of them
+ *
+ * SPDX-License-Identifier: BUSL-1.1
+ * Licensor: Myles Russell Hamilton
  */
-import type { UABConnector } from './connector.js';
-import type { ActionResult, AppState } from './types.js';
+import type { UIElement, ActionType, ActionResult, AppState } from './types.js';
 import { SpatialIndex } from './spatial.js';
 import type { SpatialMap, SpatialElement } from './spatial.js';
+export interface UABLike {
+    enumerate(pid: number, maxDepth?: number): Promise<UIElement[]>;
+    state(pid: number): Promise<AppState>;
+    act(pid: number, elementId: string, action: ActionType, params?: Record<string, unknown>): Promise<ActionResult>;
+    screenshot(pid: number, outputPath?: string): Promise<ActionResult>;
+}
 export interface CompositeResult {
     pid: number;
     /** The spatial map (rows, grid, indexed) */
@@ -57,8 +65,8 @@ export interface CompositeOptions {
     mapFormat?: 'detailed' | 'compact' | 'json';
 }
 export declare class CompositeEngine {
-    private connector;
-    constructor(connector: UABConnector);
+    private uab;
+    constructor(uab: UABLike);
     /**
      * Run a full composite query on a connected app.
      * Returns spatial map + text content + app state in one call.

@@ -37,12 +37,7 @@ export async function withRetry(operation, options) {
     let lastError = null;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
         try {
-            // Wrap with timeout
-            const result = await Promise.race([
-                operation(),
-                new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out after ${timeout}ms`)), timeout)),
-            ]);
-            return result;
+            return await withTimeout(operation, timeout, label);
         }
         catch (err) {
             lastError = err instanceof Error ? err : new Error(String(err));
@@ -74,9 +69,17 @@ export function retryable(fn, options) {
 }
 /** Execute an operation with a timeout (no retry) */
 export async function withTimeout(operation, timeoutMs, label = 'operation') {
-    return Promise.race([
-        operation(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs)),
-    ]);
+    let timer;
+    try {
+        return await Promise.race([
+            operation(),
+            new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+            }),
+        ]);
+    }
+    finally {
+        clearTimeout(timer);
+    }
 }
 //# sourceMappingURL=retry.js.map

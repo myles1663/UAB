@@ -42,6 +42,8 @@ new UABConnector(options?: ConnectorOptions)
 | `profileDir` | `string` | `'data/uab-profiles'` | Directory for JSON profile persistence |
 | `persistent` | `boolean` | `false` | Enable connection health monitoring |
 | `extensionBridge` | `boolean` | `false` | Enable Chrome extension WebSocket bridge |
+| `authoritySecret` | `string or Buffer` | `UAB_AUTHORITY_GRANT_SECRET` | Require signed grants for governed actions when configured |
+| `autoSaveProfiles` | `boolean` | `true` | Set false for in-memory changes only |
 | `loadProfiles` | `boolean` | `true` | Load existing profiles on start |
 | `rateLimit` | `number` | `100` | Max actions per minute per PID |
 
@@ -167,6 +169,16 @@ Disconnect from all connected apps.
 Check if currently connected to a PID.
 
 ---
+
+### Operation planning
+
+Call `connector.planOperation(pid, action, context?)` on a connected PID or send `POST /plan` with `{ pid, action, context }`. For example, this request increases the importance of cost and excludes vision.
+
+```json
+{"pid":1234,"action":"click","context":{"weights":{"cost":3},"excludedMethods":["vision"]}}
+```
+
+The returned plan includes `primaryMethod`, `fallbackMethods`, `scoringTrace` and `runtimeEvidence`. The planner uses the current route, health and environment. Planning does not execute an action.
 
 ### Core Interaction
 
@@ -607,6 +619,7 @@ new PermissionManager(options?: PermissionOptions)
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
+| `authoritySecret` | `string or Buffer` | `UAB_AUTHORITY_GRANT_SECRET` | Verify signed grants and require them for governed actions |
 | `blockDestructive` | `boolean` | `false` | Block destructive actions |
 | `rateLimit` | `number` | `100` | Max actions per window |
 | `rateLimitWindow` | `number` | `60000` | Window in ms |
@@ -616,7 +629,7 @@ new PermissionManager(options?: PermissionOptions)
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `check(pid, action, app?)` | `PermissionCheck` | Check if action is allowed |
+| `check(pid, action, app?, params?, selectorScope?)` | `PermissionCheck` | Check if action is allowed |
 | `record(pid, action, elementId, app, allowed, reason?)` | `void` | Record to audit log |
 | `confirmDestructive(pid)` | `void` | Pre-approve destructive actions |
 | `getRiskLevel(action)` | `RiskLevel` | Get risk classification |
@@ -625,11 +638,26 @@ new PermissionManager(options?: PermissionOptions)
 
 ### Risk Levels
 
-| Level | Actions | Behavior |
-|-------|---------|----------|
-| `safe` | click, scroll, focus, hover, screenshot, window mgmt | Always allowed |
-| `moderate` | type, select, check, toggle, keypress, hotkey | Allowed, logged |
-| `destructive` | close | Configurable blocking |
+The [manifest](data/action-risk.json) lists all actions. Unknown actions default to destructive. Local rate limits, audit and optional destructive confirmation remain active in both modes.
+
+| Level | Examples | With an authority key |
+| --- | --- | --- |
+| Safe | getTabs, screenshot, readCell | Sensitive reads such as screenshots and cell contents require grants |
+| Moderate | click, type, scroll, hotkey | Requires a grant |
+| Destructive | close, invoke, move, sendEmail | Requires a grant and any configured local confirmation |
+
+### Signed grants
+
+Leave the key unset to use standalone local policy. Configure a nonempty key through the environment or `authoritySecret` on `UABConnector`, `UABService` or `PermissionManager`. For `UABServer` pass it inside `connector`. A supplied grant without a verification key is rejected. An empty key cannot authorize actions.
+
+A trusted issuer signs a `UABAuthorityGrant` using `signUABAuthorityGrant(grant, secret)`. Give the caller only the signed grant. Pass it as `params.uabAuthorityGrant` to `act`, including HTTP `POST /act`. The permission manager checks the signature, expiry, app, optional PID and selector, action, risk and flags, and rejects nonce reuse within that manager.
+
+```ts
+const result = await connector.act(pid, elementId, 'click', { uabAuthorityGrant: signedGrant });
+if (!result.success) throw new Error(result.error);
+```
+
+Use fresh grants for each action. Put them in each step's `params` for chains. For `typeText` with `clearFirst`, supply `clearParams` separately. HTTP `/copy` uses `params` for select-all and `copyParams` for copy. Direct host shortcuts `/invoke`, `/focus`, `/open`, `/clipboard`, `/set-clipboard` and `POST /flow` are unavailable in governed mode. Use the connector or HTTP action API for signed operations. These checks apply to the UAB action surfaces, not arbitrary code or direct plugin access.
 
 ---
 
@@ -843,6 +871,22 @@ All commands output JSON. Usage: `node dist/uab/cli.js <command> [args]`
 
 ---
 
+## JSON-RPC daemon
+
+Run `uab-daemon --port 7900` after installing the package, or `npm run daemon` from the checkout. The daemon accepts local JSON clients on IPv4 loopback and exposes `GET /health`. Send JSON-RPC 2.0 over POST with `Content-Type: application/json`.
+
+```sh
+curl http://127.0.0.1:7900/ -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getStatus","params":{}}'
+```
+
+Dedicated methods such as `keypress` and `moveWindow` accept `uabAuthorityGrant` next to `pid`. The generic `act` method takes action arguments under a nested `params` object. The HTTP server API key does not apply to the daemon. Only run it on a trusted host.
+
+## Excel automation
+
+`uab excel-probe` and `POST /excel/probe` report whether Excel COM is available. Use `uab excel-benchmark --rows 250 --dry-run` or `POST /excel/benchmark` with `{"rowCount":250,"dryRun":true}` to inspect the script and paths without opening Excel.
+
+A live benchmark requires Windows and Excel. Use `--output` for the workbook and `--manifest` for the JSON proof. Live HTTP runs require an API key, standalone mode and files directly under `data/uab-benchmarks`. The corresponding library exports are `probeExcelAutomation`, `buildExcelWorkbookBenchmarkScript`, `resolveExcelWorkbookBenchmarkPaths` and `runExcelWorkbookBenchmark`.
+
 ## UABServer
 
 **Import:** `import { UABServer } from 'universal-app-bridge/server'`
@@ -858,8 +902,8 @@ new UABServer(options?: ServerOptions)
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `port` | `number` | `3100` | Port to listen on |
-| `host` | `string` | `'0.0.0.0'` | Bind address |
-| `apiKey` | `string` | — | Required. `X-API-Key` header on all POST requests |
+| `host` | `string` | `'127.0.0.1'` | Bind address |
+| `apiKey` | `string` | — | When set, require `X-API-Key` for all POST requests |
 | `connector` | `ConnectorOptions` | Auto-detected | Override connector settings |
 | `maxBodySize` | `number` | `1048576` | Max request body size in bytes (1MB) |
 
@@ -874,7 +918,7 @@ new UABServer(options?: ServerOptions)
 
 ### Authentication
 
-All POST endpoints require the `X-API-Key` header. The API key is generated during installation and stored at:
+When configured, all POST endpoints require the `X-API-Key` header. The API key is generated during installation and stored at:
 - Windows: `%LOCALAPPDATA%\UAB Bridge\api-key`
 - macOS: `~/Library/Application Support/UAB Bridge/api-key`
 

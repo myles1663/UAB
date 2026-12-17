@@ -1,10 +1,10 @@
 /**
- * UAB Service — Singleton service managing the Universal App Bridge lifecycle.
+ * UAB Service - singleton service managing the Universal App Bridge lifecycle.
  *
- * Framework-agnostic: import this module from Kai, Lancelot,
- * or any other AI agent runtime to get desktop app control.
+ * Framework-agnostic: import this module from any host runtime that needs
+ * desktop app control.
  *
- * Phase 4 enhancements:
+ * Production hardening modules:
  *   - Connection Manager with health monitoring & auto-reconnect
  *   - Smart Element Cache with TTL & invalidation
  *   - Permission/Safety model for destructive actions
@@ -21,8 +21,10 @@
  *   await uab.stop();                           // Cleanup
  */
 import { ExtensionWSServer } from './plugins/chrome-ext/ws-server.js';
-import { PermissionManager } from './permissions.js';
+import { PermissionManager, type PermissionOptions } from './permissions.js';
 import { type ChainDefinition, type ChainResult } from './chains.js';
+import { type CompositeOptions, type CompositeResult } from './composite.js';
+import type { SpatialElement } from './spatial.js';
 import type { DetectedApp, UIElement, ElementSelector, ActionType, ActionParams, ActionResult, AppState } from './types.js';
 export declare class UABService {
     private detector;
@@ -32,9 +34,10 @@ export declare class UABService {
     private connectionMgr;
     private cache;
     readonly permissions: PermissionManager;
-    private chainExecutor;
     readonly extensionServer: ExtensionWSServer;
-    constructor();
+    private chainExecutor;
+    private _composite;
+    constructor(options?: PermissionOptions);
     get running(): boolean;
     /**
      * Initialize UAB — register all available plugins & start monitoring.
@@ -79,23 +82,23 @@ export declare class UABService {
     /** Get current app state */
     state(pid: number): Promise<AppState>;
     /** Send a single keypress to a connected app */
-    keypress(pid: number, key: string): Promise<ActionResult>;
+    keypress(pid: number, key: string, params?: ActionParams): Promise<ActionResult>;
     /** Send a hotkey combination to a connected app (e.g., ['ctrl', 's']) */
-    hotkey(pid: number, keys: string[]): Promise<ActionResult>;
+    hotkey(pid: number, keys: string[], params?: ActionParams): Promise<ActionResult>;
     /** Minimize a window */
-    minimize(pid: number): Promise<ActionResult>;
+    minimize(pid: number, params?: ActionParams): Promise<ActionResult>;
     /** Maximize a window */
-    maximize(pid: number): Promise<ActionResult>;
+    maximize(pid: number, params?: ActionParams): Promise<ActionResult>;
     /** Restore a window from min/max */
-    restore(pid: number): Promise<ActionResult>;
+    restore(pid: number, params?: ActionParams): Promise<ActionResult>;
     /** Close a window gracefully */
-    closeWindow(pid: number): Promise<ActionResult>;
+    closeWindow(pid: number, params?: ActionParams): Promise<ActionResult>;
     /** Move a window to (x, y) */
-    moveWindow(pid: number, x: number, y: number): Promise<ActionResult>;
+    moveWindow(pid: number, x: number, y: number, params?: ActionParams): Promise<ActionResult>;
     /** Resize a window to (width, height) */
-    resizeWindow(pid: number, width: number, height: number): Promise<ActionResult>;
+    resizeWindow(pid: number, width: number, height: number, params?: ActionParams): Promise<ActionResult>;
     /** Capture a screenshot of a connected app's window */
-    screenshot(pid: number, outputPath?: string): Promise<ActionResult>;
+    screenshot(pid: number, outputPath?: string, params?: ActionParams): Promise<ActionResult>;
     /** Execute a multi-step action chain */
     executeChain(chain: ChainDefinition): Promise<ChainResult>;
     /** Get connection health summary */
@@ -121,6 +124,17 @@ export declare class UABService {
     getAuditLog(limit?: number): import("./permissions.js").AuditEntry[];
     /** Trigger a manual health check on all connections */
     checkHealth(): Promise<void>;
+    /** Lazy-init composite engine (depends on this service being started). */
+    private get composite();
+    /** Get a full spatial map with text enrichment for a connected app. */
+    spatialMap(pid: number, options?: CompositeOptions): Promise<CompositeResult>;
+    /** Generate a text-based UI map for AI consumption (replaces screenshots). */
+    textMap(pid: number, format?: 'detailed' | 'compact' | 'json'): Promise<{
+        text: string;
+        timing: number;
+    }>;
+    /** Find UI elements by natural language description using spatial map. */
+    findByDescription(pid: number, description: string): Promise<SpatialElement[]>;
     /** Connect by name — finds the app and connects in one step */
     connectByName(name: string): Promise<{
         method: string;

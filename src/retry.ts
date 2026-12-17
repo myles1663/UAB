@@ -64,14 +64,7 @@ export async function withRetry<T>(
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      // Wrap with timeout
-      const result = await Promise.race([
-        operation(),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error(`${label} timed out after ${timeout}ms`)), timeout)
-        ),
-      ]);
-      return result;
+      return await withTimeout(operation, timeout, label);
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
 
@@ -114,10 +107,15 @@ export async function withTimeout<T>(
   timeoutMs: number,
   label = 'operation',
 ): Promise<T> {
-  return Promise.race([
-    operation(),
-    new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs)
-    ),
-  ]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

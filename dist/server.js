@@ -1,12 +1,12 @@
 /**
- * UAB HTTP Server — Server-side endpoint for remote UAB access.
+ * UAB HTTP Server - server-side endpoint for remote UAB access.
  *
  * Wraps UABConnector in a lightweight HTTP server so agents running
  * on a different machine (or in a container) can control desktop apps
  * on the host via REST calls.
  *
  * Architecture:
- *   - Uses Node's built-in `http` module (ZERO dependencies)
+ *   - Uses Node's built-in `http` module
  *   - Each request gets its own context (stateless by default)
  *   - Shared UABConnector instance with connection pooling
  *   - JSON request/response only
@@ -30,9 +30,88 @@
  * curl -X POST http://localhost:3100/act -d '{"pid":1234,"elementId":"btn_1","action":"click"}'
  * ```
  */
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
+import { VERSION, dataDirectory } from './package-info.js';
 import { createServer } from 'http';
 import { UABConnector } from './connector.js';
 import { detectEnvironment, getDefaults } from './environment.js';
+import { createLogger } from './logger.js';
+const log = createLogger('uab-server');
+function delay(timeoutMs) {
+    return new Promise((resolve) => setTimeout(resolve, timeoutMs));
+}
+export async function waitUntil(label, predicate, options, details) {
+    const startedAt = Date.now();
+    const deadline = startedAt + options.timeoutMs;
+    let lastError;
+    while (Date.now() <= deadline) {
+        try {
+            if (await predicate()) {
+                log.debug(`${label}_ready`, {
+                    ...details,
+                    elapsedMs: Date.now() - startedAt,
+                });
+                return true;
+            }
+        }
+        catch (err) {
+            lastError = err instanceof Error ? err.message : String(err);
+        }
+        await delay(options.intervalMs);
+    }
+    log.warn(`${label}_wait_timeout`, {
+        ...details,
+        timeoutMs: options.timeoutMs,
+        ...(lastError ? { lastError } : {}),
+    });
+    return false;
+}
+async function waitForFocusAcquired(conn, pid, options = {}) {
+    await waitUntil('focus', async () => {
+        const state = await conn.state(pid);
+        return state.window?.focused === true;
+    }, {
+        timeoutMs: options.timeoutMs ?? 500,
+        intervalMs: options.intervalMs ?? 50,
+    }, { pid });
+}
+async function readClipboardText() {
+    const { execSync } = await import('child_process');
+    return execSync('powershell -NoProfile -Command "Get-Clipboard"', { encoding: 'utf-8', timeout: 5000, shell: 'cmd.exe' }).trim();
+}
+async function waitForClipboardStable(pid, previousValue, options = {}) {
+    let lastValue;
+    let stableReads = 0;
+    await waitUntil('clipboard', async () => {
+        const currentValue = await readClipboardText();
+        if (previousValue !== undefined && currentValue === previousValue) {
+            lastValue = currentValue;
+            stableReads = 0;
+            return false;
+        }
+        if (currentValue === lastValue) {
+            stableReads += 1;
+        }
+        else {
+            lastValue = currentValue;
+            stableReads = 1;
+        }
+        return stableReads >= 2;
+    }, {
+        timeoutMs: options.timeoutMs ?? 750,
+        intervalMs: options.intervalMs ?? 75,
+    }, { pid });
+}
+async function waitForLaunchReady(conn, target, options = {}) {
+    await waitUntil('launch', async () => {
+        const matches = await conn.find(target);
+        return matches.some((app) => !!app.pid || !!app.windowTitle);
+    }, {
+        timeoutMs: options.timeoutMs ?? 3000,
+        intervalMs: options.intervalMs ?? 150,
+    }, { target });
+}
 // ─── Server ───────────────────────────────────────────────────
 export class UABServer {
     server = null;
@@ -109,7 +188,7 @@ export class UABServer {
         if (req.method === 'GET' && path === '/health') {
             this.sendJSON(res, 200, {
                 status: 'ok',
-                version: '1.0.0',
+                version: VERSION,
                 environment: this.environment,
                 connector: this.connector.running,
                 uptime: Math.floor(process.uptime()),
@@ -121,7 +200,8 @@ export class UABServer {
             const appName = path.substring(6).toLowerCase().replace(/[^a-z0-9_-]/g, '');
             const { existsSync: flowExists, readFileSync: flowRead, readdirSync: flowDir } = await import('fs');
             const { resolve: flowResolve, join: flowJoin } = await import('path');
-            const libDir = flowResolve('data/flow-library');
+            const localDir = flowResolve('data/flow-library');
+            const libDir = flowExists(localDir) ? localDir : fileURLToPath(new URL('flow-library/', dataDirectory));
             if (appName === '' || appName === 'list') {
                 // List all available flows
                 try {
@@ -185,7 +265,7 @@ export class UABServer {
             const concerto = this.connector.concertoInventory();
             this.sendJSON(res, 200, {
                 name: 'Universal App Bridge Server',
-                version: '1.0.0',
+                version: VERSION,
                 environment: this.environment,
                 endpoints: [...this.routes.keys()].map(r => `POST ${r}`),
                 frameworkHooks: hooks,
@@ -219,6 +299,15 @@ export class UABServer {
         }
         catch (err) {
             this.sendError(res, 400, err instanceof Error ? err.message : 'Invalid request body');
+            return;
+        }
+        // These shortcuts perform direct host operations outside the action-grant contract.
+        if (this.connector.governed && ['/invoke', '/open', '/focus', '/clipboard', '/set-clipboard', '/flow'].includes(path)) {
+            this.sendError(res, 403, 'Direct host shortcut unavailable in governed mode');
+            return;
+        }
+        if (path === '/excel/benchmark' && body.dryRun !== true && (!this.opts.apiKey || this.connector.governed)) {
+            this.sendError(res, 403, 'Live HTTP benchmark requires an API key and standalone mode');
             return;
         }
         // Execute
@@ -368,11 +457,40 @@ export class UABServer {
         this.routes.set('/plan', async (body, conn) => {
             const pid = body.pid;
             const action = body.action;
+            const context = body.context;
             if (!pid || !action)
                 throw new Error('Missing required fields: pid, action');
             if (!conn.isConnected(pid))
                 await conn.connect(pid);
-            return { pid, action, plan: conn.planOperation(pid, action) };
+            return { pid, action, plan: conn.planOperation(pid, action, context) };
+        });
+        this.routes.set('/excel/probe', async () => {
+            const { probeExcelAutomation } = await import('./plugins/office/index.js');
+            return probeExcelAutomation();
+        });
+        this.routes.set('/excel/benchmark', async (body) => {
+            const rowCount = body.rowCount;
+            const outputPath = body.outputPath;
+            const manifestPath = body.manifestPath;
+            const visible = body.visible === true;
+            const keepOpen = body.keepOpen === true;
+            const dryRun = body.dryRun === true;
+            const { buildExcelWorkbookBenchmarkScript, resolveExcelWorkbookBenchmarkPaths, runExcelWorkbookBenchmark, } = await import('./plugins/office/index.js');
+            const options = { rowCount, outputPath, manifestPath, visible, keepOpen };
+            const paths = resolveExcelWorkbookBenchmarkPaths(options);
+            if (dryRun) {
+                return {
+                    dryRun: true,
+                    options,
+                    resolvedPaths: paths,
+                    script: buildExcelWorkbookBenchmarkScript({ ...options, ...paths }),
+                };
+            }
+            const directory = resolve('data/uab-benchmarks');
+            if (dirname(paths.outputPath) !== directory || dirname(paths.manifestPath) !== directory) {
+                throw new Error('HTTP benchmark files must be in data/uab-benchmarks');
+            }
+            return runExcelWorkbookBenchmark({ ...options, ...paths });
         });
         this.routes.set('/act', async (body, conn) => {
             const pid = body.pid;
@@ -402,7 +520,7 @@ export class UABServer {
                 throw new Error('Missing required fields: pid, key');
             if (!conn.isConnected(pid))
                 await conn.connect(pid);
-            const result = await conn.keypress(pid, key);
+            const result = await conn.keypress(pid, key, body.params);
             return { pid, key, ...result };
         });
         this.routes.set('/hotkey', async (body, conn) => {
@@ -412,7 +530,7 @@ export class UABServer {
                 throw new Error('Missing required fields: pid, keys');
             if (!conn.isConnected(pid))
                 await conn.connect(pid);
-            const result = await conn.hotkey(pid, keys);
+            const result = await conn.hotkey(pid, keys, body.params);
             return { pid, keys, ...result };
         });
         this.routes.set('/window', async (body, conn) => {
@@ -438,7 +556,7 @@ export class UABServer {
             }
             if (!this.connector.isConnected(pid))
                 await this.connector.connect(pid);
-            const result = await this.connector.drag(pid, path, stepDelay, button);
+            const result = await this.connector.drag(pid, path, stepDelay, button, body.params);
             return { pid, ...result };
         });
         // P6 — OS raw input injection: scroll at coordinates
@@ -452,7 +570,7 @@ export class UABServer {
             }
             if (!this.connector.isConnected(pid))
                 await this.connector.connect(pid);
-            const result = await this.connector.scroll(pid, x, y, amount);
+            const result = await this.connector.scroll(pid, x, y, amount, body.params);
             return { pid, ...result };
         });
         this.routes.set('/screenshot', async (body, conn) => {
@@ -461,7 +579,7 @@ export class UABServer {
                 throw new Error('Missing required field: pid');
             if (!conn.isConnected(pid))
                 await conn.connect(pid);
-            const result = await conn.screenshot(pid, body.outputPath);
+            const result = await conn.screenshot(pid, body.outputPath, body.params);
             return { pid, ...result };
         });
         // Deep query — find ALL named/actionable elements in an app via UIA FindAll
@@ -713,14 +831,18 @@ try {
             if (!conn.isConnected(pid))
                 await conn.connect(pid);
             // Focus the window, Ctrl+A to select all, Ctrl+C to copy
-            await conn.act(pid, '', 'hotkey', { keys: ['ctrl', 'a'] });
-            await new Promise(r => setTimeout(r, 200));
-            await conn.act(pid, '', 'hotkey', { keys: ['ctrl', 'c'] });
-            await new Promise(r => setTimeout(r, 300));
+            const selectAll = await conn.act(pid, '', 'hotkey', { ...body.params, keys: ['ctrl', 'a'] });
+            if (!selectAll.success)
+                return { pid, ...selectAll };
+            await waitForFocusAcquired(conn, pid, { timeoutMs: 500 });
+            const previousClipboard = await readClipboardText().catch(() => undefined);
+            const copy = await conn.act(pid, '', 'hotkey', { ...(body.copyParams ?? body.params), keys: ['ctrl', 'c'] });
+            if (!copy.success)
+                return { pid, ...copy };
+            await waitForClipboardStable(pid, previousClipboard, { timeoutMs: 750 });
             // Read clipboard via PowerShell
-            const { execSync } = await import('child_process');
             try {
-                const text = execSync('powershell -NoProfile -Command "Get-Clipboard"', { encoding: 'utf-8', timeout: 5000, shell: 'cmd.exe' }).trim();
+                const text = await readClipboardText();
                 return { pid, success: true, text };
             }
             catch (err) {
@@ -754,7 +876,7 @@ try {
             }
             if (!conn.isConnected(targetPid))
                 await conn.connect(targetPid);
-            const screenshotResult = await conn.screenshot(targetPid);
+            const screenshotResult = await conn.screenshot(targetPid, undefined, body.params);
             if (!screenshotResult.data && !screenshotResult.base64) {
                 throw new Error('Screenshot failed');
             }
@@ -794,7 +916,7 @@ try {
             return { pid: targetPid, screenshot: screenshotResult.path, description };
         });
         // Launch / Focus
-        this.routes.set('/open', async (body) => {
+        this.routes.set('/open', async (body, conn) => {
             const target = body.target;
             if (!target)
                 throw new Error('Missing required field: target (app name or path)');
@@ -807,8 +929,7 @@ try {
                 else {
                     execSync(`open "${target}"`, { stdio: 'pipe' });
                 }
-                // Wait for the app to start
-                await new Promise(r => setTimeout(r, 2000));
+                await waitForLaunchReady(conn, target, { timeoutMs: 3000 });
                 return { success: true, message: `Launched ${target}` };
             }
             catch (err) {
@@ -895,6 +1016,8 @@ try {
             if (!steps || !Array.isArray(steps))
                 throw new Error('Missing required field: steps (array)');
             const label = body.label || 'atomic-chain';
+            if (!conn.isConnected(pid))
+                await conn.connect(pid);
             const result = await conn.atomicChain({ pid, steps, label });
             return { pid, label, ...result };
         });
@@ -908,7 +1031,7 @@ try {
                 parent: body.parent,
                 type: body.type,
                 occurrence: body.occurrence,
-            });
+            }, body.params);
             return { pid, name, ...result };
         });
     }

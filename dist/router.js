@@ -9,6 +9,8 @@
  */
 import { WinUIAPlugin } from './plugins/win-uia/index.js';
 import { VisionPlugin } from './plugins/vision/index.js';
+import { createLogger } from './logger.js';
+const log = createLogger('router');
 export class ControlRouter {
     pluginManager;
     routes = new Map();
@@ -60,6 +62,13 @@ export class ControlRouter {
     getRoute(pid) {
         return this.routes.get(pid);
     }
+    getConnection(pid) {
+        const route = this.routes.get(pid);
+        if (!route) {
+            return undefined;
+        }
+        return new RoutedConnection(route, this);
+    }
     async disconnect(pid) {
         const route = this.routes.get(pid);
         if (route) {
@@ -84,17 +93,21 @@ export class ControlRouter {
             try {
                 const connection = await this.tryMethod(route.app, method);
                 if (connection) {
-                    const newRoute = {
-                        app: route.app,
-                        method,
-                        connection,
-                        fallbacks: route.fallbacks.filter(m => m !== method),
-                    };
-                    this.routes.set(pid, newRoute);
-                    return new RoutedConnection(newRoute, this);
+                    // Existing handles (including the health monitor) share this route.
+                    route.method = method;
+                    route.connection = connection;
+                    route.fallbacks = route.fallbacks.filter(m => m !== method);
+                    return new RoutedConnection(route, this);
                 }
             }
-            catch { /* continue */ }
+            catch (err) {
+                log.debug('UAB route fallback failed', {
+                    pid,
+                    app: route.app.name,
+                    method,
+                    error: err instanceof Error ? err.message : String(err),
+                });
+            }
         }
         this.routes.delete(pid);
         return null;

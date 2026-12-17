@@ -1,21 +1,16 @@
 /**
- * UABConnector — Framework-independent desktop app control.
+ * UABConnector - framework-independent desktop app control.
  *
- * This is the public API that ANY agent framework can use:
- *   - Claude Code (via Bash → CLI)
- *   - Codex CLI (via Bash → CLI)
- *   - Custom agents (import as library)
- *   - MD-only agents (via CLI JSON output)
- *   - Kai Telegram bot (via service mode)
+ * Public API surfaces:
+ *   - Library import for TypeScript callers
+ *   - CLI commands with JSON output
+ *   - HTTP service mode through UABServer
  *
- * NOTE: Synced from UAB standalone repo. ClaudeClaw references renamed to Kai.
- *
- * Design principles:
- *   - ZERO dependencies on any agent framework (no Grammy, no SQLite)
- *   - Instantiable (not singleton) — each consumer gets its own instance
- *   - In-memory registry for fast lookups, JSON profiles for persistence
+ * Design constraints:
+ *   - No dependency on a specific agent framework
+ *   - Instantiable rather than singleton-bound
+ *   - In-memory registry for lookups, JSON profiles for persistence
  *   - Returns plain JSON-serializable objects
- *   - Scales to 1000+ apps (Map lookups, lazy scanning)
  *
  * @example
  * ```ts
@@ -69,6 +64,9 @@ import type {
   FocusedElementInfo, PathSelector, AtomicChainDef, AtomicChainResult,
   SmartResolveResult, StateChangeEvent, StateChangeCallback,
   FrameworkHookDescriptor,
+  ConcertoMethod,
+  ControlRoute,
+  OperationPlanContext,
 } from './types.js';
 import type { FrameworkSignature } from './detector.js';
 import { CompositeEngine } from './composite.js';
@@ -87,8 +85,12 @@ export interface ConnectorOptions {
   extensionBridge?: boolean;
   /** Load existing profiles on start. Default: true */
   loadProfiles?: boolean;
+  /** Save profile changes to disk. Defaults to true. */
+  autoSaveProfiles?: boolean;
   /** Max actions per minute per PID (rate limiting). Default: auto-detected from environment */
   rateLimit?: number;
+  /** HMAC key used to validate supplied central-authority UAB grants. */
+  authoritySecret?: string | Buffer;
   /** Force a specific runtime mode instead of auto-detecting. */
   mode?: 'desktop' | 'server' | 'container';
 }
@@ -118,7 +120,10 @@ export class UABConnector {
   private connectionMgr: ConnectionManager | null = null;
   private extensionServer: ExtensionWSServer | null = null;
 
-  private opts: Required<Omit<ConnectorOptions, 'mode'>> & { mode: string };
+  private opts: Required<Omit<ConnectorOptions, 'mode' | 'authoritySecret'>> & {
+    authoritySecret?: string | Buffer;
+    mode: string;
+  };
   private started = false;
 
   constructor(options?: ConnectorOptions) {
@@ -130,16 +135,21 @@ export class UABConnector {
       persistent: options?.persistent ?? envDefaults.persistent,
       extensionBridge: options?.extensionBridge ?? envDefaults.extensionBridge,
       loadProfiles: options?.loadProfiles ?? true,
+      autoSaveProfiles: options?.autoSaveProfiles ?? true,
       rateLimit: options?.rateLimit ?? envDefaults.rateLimit,
+      authoritySecret: options?.authoritySecret,
       mode: options?.mode ?? detectEnvironment().mode,
     };
 
-    this.registry = new AppRegistry({ profileDir: this.opts.profileDir });
+    this.registry = new AppRegistry({ profileDir: this.opts.profileDir, autoSave: this.opts.autoSaveProfiles });
     this.detector = new FrameworkDetector();
     this.pluginManager = new PluginManager();
     this.router = new ControlRouter(this.pluginManager);
     this.cache = new ElementCache();
-    this.permissions = new PermissionManager({ rateLimit: this.opts.rateLimit });
+    this.permissions = new PermissionManager({
+      rateLimit: this.opts.rateLimit,
+      authoritySecret: this.opts.authoritySecret,
+    });
   }
 
   // ─── Lifecycle ──────────────────────────────────────────────────
@@ -205,6 +215,8 @@ export class UABConnector {
     this.started = false;
   }
 
+  get governed(): boolean { return this.permissions.governed; }
+
   /** Is the connector running? */
   get running(): boolean { return this.started; }
 
@@ -224,7 +236,7 @@ export class UABConnector {
   }
 
   /**
-   * List known apps from registry (no scan — instant).
+   * List known apps from registry (direct lookup, no scan).
    * Call scan() first to populate, or load() to restore saved profiles.
    */
   apps(): AppProfile[] {
@@ -385,9 +397,9 @@ export class UABConnector {
     const cached = this.cache.getTree(pid);
     if (cached) return cached;
 
-    const route = this.router.getRoute(pid)!;
+    const connection = this.router.getConnection(pid)!;
     const tree = await withRetry(
-      () => route.connection.enumerate(),
+      () => connection.enumerate(),
       { maxRetries: 1, label: `enumerate-${pid}` },
     );
 
@@ -402,9 +414,9 @@ export class UABConnector {
     const cached = this.cache.getQuery(pid, selector);
     if (cached) return cached;
 
-    const route = this.router.getRoute(pid)!;
+    const connection = this.router.getConnection(pid)!;
     const results = await withRetry(
-      () => route.connection.query(selector),
+      () => connection.query(selector),
       { maxRetries: 1, label: `query-${pid}` },
     );
 
@@ -416,17 +428,13 @@ export class UABConnector {
   async act(pid: number, elementId: string, action: ActionType, params?: ActionParams): Promise<ActionResult> {
     this.ensureConnected(pid);
 
-    const route = this.router.getRoute(pid)!;
+    const connection = this.router.getConnection(pid)!;
 
-    // Permission check
-    const check = this.permissions.check(pid, action, route.app);
-    this.permissions.record(pid, action, elementId, route.app, check.allowed, check.reason);
-    if (!check.allowed) {
-      return { success: false, error: check.reason };
-    }
+    const denied = this.enforcePermission(pid, elementId, action, params, elementId);
+    if (denied) return denied;
 
     const result = await withRetry(
-      () => route.connection.act(elementId, action, params),
+      () => connection.act(elementId, action, params),
       { maxRetries: 1, label: `act-${pid}-${action}` },
     );
 
@@ -441,9 +449,9 @@ export class UABConnector {
     const cached = this.cache.getState(pid);
     if (cached) return cached as AppState;
 
-    const route = this.router.getRoute(pid)!;
+    const connection = this.router.getConnection(pid)!;
     const appState = await withRetry(
-      () => route.connection.state(),
+      () => connection.state(),
       { maxRetries: 1, label: `state-${pid}` },
     );
 
@@ -454,10 +462,12 @@ export class UABConnector {
   // ─── Keyboard & Window ──────────────────────────────────────────
 
   /** Send a single keypress. */
-  async keypress(pid: number, key: string): Promise<ActionResult> {
+  async keypress(pid: number, key: string, params?: ActionParams): Promise<ActionResult> {
     this.ensureConnected(pid);
-    const route = this.router.getRoute(pid)!;
-    const plan = planOperation(route.method, 'keypress', route.fallbacks);
+    const actionParams = { ...params, key };
+    const denied = this.enforcePermission(pid, '', 'keypress', actionParams);
+    if (denied) return denied;
+    const plan = this.planOperation(pid, 'keypress');
     if (plan.primaryMethod !== 'keyboard-native') {
       throw new Error(`Unexpected concerto plan for keypress: ${plan.primaryMethod}`);
     }
@@ -468,25 +478,35 @@ export class UABConnector {
   }
 
   /** Send a hotkey combination (e.g., "ctrl+s" or ['ctrl', 's']). */
-  async hotkey(pid: number, keys: string | string[]): Promise<ActionResult> {
+  async hotkey(pid: number, keys: string | string[], params?: ActionParams): Promise<ActionResult> {
     this.ensureConnected(pid);
-    const route = this.router.getRoute(pid)!;
-    const plan = planOperation(route.method, 'hotkey', route.fallbacks);
+    const keyArray = typeof keys === 'string' ? keys.split('+').map(k => k.trim()) : keys;
+    const actionParams = { ...params, keys: keyArray };
+    const denied = this.enforcePermission(pid, '', 'hotkey', actionParams);
+    if (denied) return denied;
+    const plan = this.planOperation(pid, 'hotkey');
     if (plan.primaryMethod !== 'keyboard-native') {
       throw new Error(`Unexpected concerto plan for hotkey: ${plan.primaryMethod}`);
     }
-    const keyArray = typeof keys === 'string' ? keys.split('+').map(k => k.trim()) : keys;
     const { sendHotkey } = await import('./plugins/vision/input.js');
     const result = sendHotkey(pid, keyArray);
     this.cache.invalidateIfNeeded(pid, 'hotkey');
     return result;
   }
 
-  /** P6 raw input injection — drag along a waypoint path. */
-  async drag(pid: number, path: Array<{ x: number; y: number }>, stepDelay = 10, button: 'left' | 'middle' | 'right' = 'left'): Promise<ActionResult> {
+  /** P6 raw input injection - drag along a waypoint path. */
+  async drag(
+    pid: number,
+    path: Array<{ x: number; y: number }>,
+    stepDelay = 10,
+    button: 'left' | 'middle' | 'right' = 'left',
+    params?: ActionParams,
+  ): Promise<ActionResult> {
     this.ensureConnected(pid);
-    const route = this.router.getRoute(pid)!;
-    const plan = planOperation(route.method, 'drag', route.fallbacks);
+    const actionParams = { ...params, dragPath: path, stepDelay, button };
+    const denied = this.enforcePermission(pid, '', 'drag', actionParams);
+    if (denied) return denied;
+    const plan = this.planOperation(pid, 'drag');
     if (plan.primaryMethod !== 'os-input-injection') {
       throw new Error(`Unexpected concerto plan for drag: ${plan.primaryMethod}`);
     }
@@ -494,11 +514,13 @@ export class UABConnector {
     return dragPath(pid, path, stepDelay, button);
   }
 
-  /** P6 raw input injection — scroll at absolute coordinates. */
-  async scroll(pid: number, x: number, y: number, amount: number): Promise<ActionResult> {
+  /** P6 raw input injection - scroll at absolute coordinates. */
+  async scroll(pid: number, x: number, y: number, amount: number, params?: ActionParams): Promise<ActionResult> {
     this.ensureConnected(pid);
-    const route = this.router.getRoute(pid)!;
-    const plan = planOperation(route.method, 'scroll', route.fallbacks);
+    const actionParams = { ...params, x, y, amount };
+    const denied = this.enforcePermission(pid, '', 'scroll', actionParams);
+    if (denied) return denied;
+    const plan = this.planOperation(pid, 'scroll');
     if (plan.primaryMethod !== 'os-input-injection') {
       throw new Error(`Unexpected concerto plan for scroll: ${plan.primaryMethod}`);
     }
@@ -507,7 +529,7 @@ export class UABConnector {
   }
 
   /** Window management (minimize, maximize, restore, close, move, resize). */
-  async window(pid: number, action: string, params?: { x?: number; y?: number; width?: number; height?: number }): Promise<ActionResult> {
+  async window(pid: number, action: string, params?: ActionParams): Promise<ActionResult> {
     this.ensureConnected(pid);
 
     const actionMap: Record<string, ActionType> = {
@@ -521,18 +543,21 @@ export class UABConnector {
   }
 
   /** Capture a screenshot of the app window. Returns path + base64 data. */
-  async screenshot(pid: number, outputPath?: string): Promise<ActionResult> {
+  async screenshot(pid: number, outputPath?: string, params?: ActionParams): Promise<ActionResult> {
     this.ensureConnected(pid);
-    const route = this.router.getRoute(pid)!;
-    void planOperation(route.method, 'screenshot', route.fallbacks);
+    const connection = this.router.getConnection(pid)!;
     const path = outputPath || `data/screenshots/uab-${pid}-${Date.now()}.png`;
+    const actionParams = { ...params, outputPath: path };
+
+    const denied = this.enforcePermission(pid, '', 'screenshot', actionParams);
+    if (denied) return denied;
 
     // Ensure directory exists
     const { mkdirSync, readFileSync, existsSync } = await import('fs');
     const { dirname } = await import('path');
     mkdirSync(dirname(path), { recursive: true });
 
-    const result = await route.connection.act('', 'screenshot', { outputPath: path });
+    const result = await connection.act('', 'screenshot', actionParams);
 
     // Always include base64 in the response so remote clients (Co-work) can read it
     if (result.success && !(result as any).base64 && !(result as any).data) {
@@ -545,10 +570,65 @@ export class UABConnector {
     return result;
   }
 
-  planOperation(pid: number, action: ActionType | 'describe') {
+  planOperation(pid: number, action: ActionType | 'describe', context?: OperationPlanContext) {
     this.ensureConnected(pid);
     const route = this.router.getRoute(pid)!;
-    return planOperation(route.method, action, route.fallbacks);
+    return planOperation(route.method, action, route.fallbacks, this.buildOperationPlanContext(pid, route, context));
+  }
+
+  private buildOperationPlanContext(
+    pid: number,
+    route: ControlRoute,
+    context?: OperationPlanContext,
+  ): OperationPlanContext {
+    const envInfo = detectEnvironment();
+    const runtimeMethods = new Set<ConcertoMethod>([route.method, ...route.fallbacks]);
+    const visionAvailable = Boolean(process.env.ANTHROPIC_API_KEY);
+    if (visionAvailable) {
+      runtimeMethods.add('vision');
+      runtimeMethods.add('vision-analysis');
+    }
+    if (envInfo.hasDesktop) {
+      runtimeMethods.add('keyboard-native');
+      runtimeMethods.add('os-input-injection');
+    }
+
+    const directApiAvailable =
+      route.method === 'direct-api' ||
+      route.fallbacks.includes('direct-api') ||
+      Boolean((route.app.connectionInfo as Record<string, unknown> | undefined)?.directApi);
+    if (directApiAvailable) {
+      runtimeMethods.add('direct-api');
+    }
+
+    const healthEntry = this.connectionMgr?.get(pid);
+    const baseRuntime = {
+      mode: envInfo.mode,
+      hasDesktop: envInfo.hasDesktop,
+      needsBridge: envInfo.needsBridge,
+      platform: envInfo.platform,
+      framework: route.app.framework,
+      frameworkConfidence: route.app.confidence,
+      activeMethod: route.method,
+      preferredMethodOrder: [route.method, ...route.fallbacks],
+      availableMethods: Array.from(runtimeMethods),
+      directApiAvailable,
+      visionAvailable,
+      connectionHealthy: healthEntry ? healthEntry.healthFailures === 0 : true,
+      healthFailures: healthEntry?.healthFailures || 0,
+      reconnectAttempts: healthEntry?.reconnectAttempts || 0,
+    };
+    const runtimeOverride = context?.runtime || {};
+
+    return {
+      ...context,
+      runtime: {
+        ...baseRuntime,
+        ...runtimeOverride,
+        preferredMethodOrder: runtimeOverride.preferredMethodOrder || baseRuntime.preferredMethodOrder,
+        availableMethods: runtimeOverride.availableMethods || baseRuntime.availableMethods,
+      },
+    };
   }
 
   // ─── Diagnostics ────────────────────────────────────────────────
@@ -570,6 +650,25 @@ export class UABConnector {
   healthSummary() {
     if (!this.connectionMgr) return [];
     return this.connectionMgr.getHealthSummary();
+  }
+
+  /** Get active connections in a daemon-friendly summary shape. */
+  getConnections(): ConnectionInfo[] {
+    return this.connectionMgr
+      ? this.connectionMgr.getAll().map((entry) => ({
+          pid: entry.pid,
+          name: entry.app.name,
+          framework: entry.app.framework,
+          method: entry.connection.method,
+          elementCount: 0,
+        }))
+      : [];
+  }
+
+  /** Force a health-check sweep in persistent mode. */
+  async runHealthChecks(): Promise<void> {
+    if (!this.connectionMgr) return;
+    await this.connectionMgr.runHealthChecks();
   }
 
   // ─── Helpers ────────────────────────────────────────────────────
@@ -601,7 +700,7 @@ export class UABConnector {
   private _composite: CompositeEngine | null = null;
 
   /**
-   * Build a spatial map of the app — bounding rects organized into rows/columns.
+   * Build a spatial map of the app - bounding rects organized into rows/columns.
    * This is FASTER than screenshots and gives AI structured positional data.
    */
   async spatialMap(pid: number, options?: CompositeOptions): Promise<CompositeResult> {
@@ -631,7 +730,7 @@ export class UABConnector {
   // ─── Feature 1: Real-time Focus Tracking ────────────────────────
 
   /**
-   * Get the currently focused element in a window — <50ms via UIA FocusedElement.
+   * Get the currently focused element in a window via UIA FocusedElement.
    * No connection required; works with any visible window.
    */
   async focused(pid: number): Promise<FocusedElementInfo> {
@@ -807,7 +906,7 @@ if ($pathArr.Count -gt 0) {
 } elseif ($parentFilter) {
   $matches = Get-ByParent $win $parentFilter $nameFilter
 } else {
-  # Simple name search — exact first, then partial match
+  # Simple name search - exact first, then partial match
   $nameCond = New-Object System.Windows.Automation.PropertyCondition(
     [System.Windows.Automation.AutomationElement]::NameProperty, '$nameFilter'
   )
@@ -1018,12 +1117,25 @@ else { $events | ConvertTo-Json -Compress -Depth 3 }
    * });
    */
   async atomicChain(chain: AtomicChainDef): Promise<AtomicChainResult> {
-    this.ensureStarted();
+    this.ensureConnected(chain.pid);
     const { runPSRawInteractive } = await import('./ps-exec.js');
 
     // Build PowerShell script for all steps in one session
     const stepScripts: string[] = [];
-    for (const step of chain.steps) {
+    for (let stepIndex = 0; stepIndex < chain.steps.length; stepIndex++) {
+      const step = chain.steps[stepIndex];
+      if (step.action !== 'wait') {
+        const denied = this.enforcePermission(chain.pid, '', step.action, step.params);
+        if (denied) {
+          return {
+            success: false,
+            stepsCompleted: 0,
+            totalSteps: chain.steps.length,
+            durationMs: 0,
+            error: denied.error,
+          };
+        }
+      }
       switch (step.action) {
         case 'wait':
           stepScripts.push(`Start-Sleep -Milliseconds ${step.ms || 200}`);
@@ -1151,16 +1263,29 @@ $sw.Stop()
    *   5. ExpandCollapsePattern
    *   6. TogglePattern
    *
-   * This is the "it just works" method — if the element is visible, we WILL activate it.
+   * Last-resort activation path for visible controls after structured methods fail.
    */
-  async smartInvoke(pid: number, name: string, options?: { parent?: string; type?: string; occurrence?: 'first' | 'last' | number }): Promise<SmartResolveResult> {
+  async smartInvoke(pid: number, name: string, options?: { parent?: string; type?: string; occurrence?: 'first' | 'last' | number }, params?: ActionParams): Promise<SmartResolveResult> {
     this.ensureStarted();
+    if (this.governed || params?.uabAuthorityGrant !== undefined) {
+      if (!this.isConnected(pid)) await this.connect(pid);
+      const denied = this.enforcePermission(pid, name, 'invoke', params, name);
+      if (denied) {
+        return {
+          success: false, method: 'invoke', error: denied.error,
+          element: { name, type: '', bounds: { x: 0, y: 0, width: 0, height: 0 } },
+        };
+      }
+    }
     const { runPSRawInteractive } = await import('./ps-exec.js');
 
     const escapedName = name.replace(/'/g, "''");
     const escapedParent = (options?.parent || '').replace(/'/g, "''");
     const typeFilter = (options?.type || '').replace(/'/g, "''");
     const occurrence = options?.occurrence ?? 'last';
+    if (occurrence !== 'first' && occurrence !== 'last' && !Number.isSafeInteger(occurrence)) {
+      throw new Error('Invalid occurrence');
+    }
 
     const script = `
 Add-Type -AssemblyName UIAutomationClient
@@ -1374,6 +1499,22 @@ try {
   }
 
   // ─── Helpers ────────────────────────────────────────────────────
+
+  private enforcePermission(
+    pid: number,
+    elementId: string,
+    action: ActionType,
+    params?: ActionParams,
+    selectorScope?: string,
+  ): ActionResult | null {
+    const route = this.router.getRoute(pid)!;
+    const check = this.permissions.check(pid, action, route.app, params, selectorScope);
+    this.permissions.record(pid, action, elementId, route.app, check.allowed, check.reason);
+    if (!check.allowed) {
+      return { success: false, error: check.reason };
+    }
+    return null;
+  }
 
   /** Count elements recursively. */
   countElements(elements: UIElement[]): number {

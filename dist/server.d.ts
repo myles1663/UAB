@@ -1,12 +1,12 @@
 /**
- * UAB HTTP Server — Server-side endpoint for remote UAB access.
+ * UAB HTTP Server - server-side endpoint for remote UAB access.
  *
  * Wraps UABConnector in a lightweight HTTP server so agents running
  * on a different machine (or in a container) can control desktop apps
  * on the host via REST calls.
  *
  * Architecture:
- *   - Uses Node's built-in `http` module (ZERO dependencies)
+ *   - Uses Node's built-in `http` module
  *   - Each request gets its own context (stateless by default)
  *   - Shared UABConnector instance with connection pooling
  *   - JSON request/response only
@@ -43,6 +43,11 @@ export interface ServerOptions {
     /** Max request body size in bytes. Default: 1MB */
     maxBodySize?: number;
 }
+interface WaitOptions {
+    timeoutMs?: number;
+    intervalMs?: number;
+}
+export declare function waitUntil(label: string, predicate: () => Promise<boolean>, options: Required<WaitOptions>, details: Record<string, unknown>): Promise<boolean>;
 export declare class UABServer {
     private server;
     private connector;
@@ -60,4 +65,5 @@ export declare class UABServer {
     private sendError;
     private registerRoutes;
 }
+export {};
 //# sourceMappingURL=server.d.ts.map

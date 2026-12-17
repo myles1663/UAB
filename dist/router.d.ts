@@ -18,6 +18,7 @@ export declare class ControlRouter {
     connect(app: DetectedApp): Promise<RoutedConnection>;
     describeAvailableMethods(app: DetectedApp): ControlMethod[];
     getRoute(pid: number): ControlRoute | undefined;
+    getConnection(pid: number): RoutedConnection | undefined;
     disconnect(pid: number): Promise<void>;
     disconnectAll(): Promise<void>;
     fallback(pid: number): Promise<RoutedConnection | null>;

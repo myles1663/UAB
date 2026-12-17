@@ -6,7 +6,8 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {
-    "uab": "dist/cli.js"
+    "uab": "dist/cli.js",
+    "uab-daemon": "dist/daemon.js"
   },
   "exports": {
     ".": {
@@ -36,8 +37,13 @@
   },
   "files": [
     "dist",
+    "data/action-risk.json",
+    "data/flow-library",
     "data/chrome-extension",
     "README.md",
+    "API_REFERENCE.md",
+    "docs/lancelot-parity.md",
+    "docs/LANCELOT-LICENSE",
     "LICENSE"
   ],
   "scripts": {
@@ -45,7 +51,8 @@
     "test": "npm run build && node --test tests/*.test.mjs",
     "pack-extension": "node scripts/pack-extension.js",
     "test-install": "node scripts/test-install.js",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build",
+    "daemon": "node dist/daemon.js"
   },
   "keywords": [
     "desktop-automation",
@@ -70,7 +77,7 @@
   ],
   "dependencies": {
     "@anthropic-ai/sdk": "^0.78.0",
-    "ws": "^8.16.0"
+    "ws": "^8.21.0"
   },
   "author": "myles1663",
   "license": "BSL-1.1",

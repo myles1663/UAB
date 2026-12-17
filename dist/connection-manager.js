@@ -7,6 +7,7 @@
  * - Stale connection cleanup
  * - Connection event callbacks
  */
+import { withTimeout } from './retry.js';
 import { createLogger } from './logger.js';
 const log = createLogger('uab-connmgr');
 export class ConnectionManager {
@@ -101,10 +102,7 @@ export class ConnectionManager {
         for (const entry of entries) {
             try {
                 // Quick health check — try to get app state
-                await Promise.race([
-                    entry.connection.state(),
-                    new Promise((_, reject) => setTimeout(() => reject(new Error('health check timeout')), 5000)),
-                ]);
+                await withTimeout(() => entry.connection.state(), 5000, 'health check');
                 // Healthy
                 entry.lastHealthCheck = now;
                 entry.lastHealthy = now;

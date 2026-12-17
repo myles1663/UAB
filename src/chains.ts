@@ -1,7 +1,7 @@
 /**
  * UAB Action Chains — Multi-step workflow execution engine.
  *
- * Phase 4: Automation workflows.
+ * Automation workflows.
  * - Sequential action chains with verification between steps
  * - Wait-for-element conditions (poll until element appears)
  * - Conditional branching (if element exists, do X)
@@ -65,12 +65,14 @@ export interface DelayStep {
 export interface KeypressStep {
   type: 'keypress';
   key: string;
+  params?: ActionParams;
   label?: string;
 }
 
 export interface HotkeyStep {
   type: 'hotkey';
   keys: string[];
+  params?: ActionParams;
   label?: string;
 }
 
@@ -82,6 +84,9 @@ export interface TypeTextStep {
   text: string;
   /** Clear field first */
   clearFirst?: boolean;
+  /** A separate grant for the optional clear action. */
+  clearParams?: ActionParams;
+  params?: ActionParams;
   label?: string;
 }
 
@@ -128,10 +133,12 @@ export interface ChainResult {
 
 // ─── Chain Executor ────────────────────────────────────────────
 
-export class ChainExecutor {
-  private uab: UABService;
+type ChainRuntime = Pick<UABService, 'query' | 'act' | 'keypress' | 'hotkey'>;
 
-  constructor(uab: UABService) {
+export class ChainExecutor {
+  private uab: ChainRuntime;
+
+  constructor(uab: ChainRuntime) {
     this.uab = uab;
   }
 
@@ -151,6 +158,9 @@ export class ChainExecutor {
 
       try {
         const result = await this.executeStep(chain.pid, step);
+        if (result && result.success === false) {
+          throw new Error(result.error || `Action returned failure for step ${i}`);
+        }
         stepResults.push({
           stepIndex: i,
           step,
@@ -230,9 +240,9 @@ export class ChainExecutor {
         await new Promise(r => setTimeout(r, step.ms));
         return null;
       case 'keypress':
-        return this.uab.keypress(pid, step.key);
+        return this.uab.keypress(pid, step.key, step.params);
       case 'hotkey':
-        return this.uab.hotkey(pid, step.keys);
+        return this.uab.hotkey(pid, step.keys, step.params);
       case 'typeText':
         return this.executeTypeText(pid, step);
       default:
@@ -282,7 +292,10 @@ export class ChainExecutor {
 
     const branch = present ? step.ifPresent : (step.ifAbsent || []);
     for (const subStep of branch) {
-      await this.executeStep(pid, subStep);
+      const result = await this.executeStep(pid, subStep);
+      if (result && result.success === false) {
+        throw new Error(result.error || `Conditional action returned failure for ${subStep.type}`);
+      }
     }
   }
 
@@ -297,11 +310,14 @@ export class ChainExecutor {
     const target = elements[0];
 
     if (step.clearFirst) {
-      await this.uab.act(pid, target.id, 'clear');
+      const clearResult = await this.uab.act(pid, target.id, 'clear', step.clearParams);
+      if (!clearResult.success) {
+        return clearResult;
+      }
       await new Promise(r => setTimeout(r, 100));
     }
 
-    return this.uab.act(pid, target.id, 'type', { text: step.text });
+    return this.uab.act(pid, target.id, 'type', { ...step.params, text: step.text });
   }
 }
 

@@ -146,3 +146,172 @@ test('router falls through from one framework hook to the next documented hook',
 
   assert.equal(conn.method, 'browser-cdp');
 });
+
+test('router falls through from framework hooks to win-uia when structured hooks are unavailable', async () => {
+  class FakeConnection {
+    constructor(app) {
+      this.app = app;
+      this.connected = true;
+    }
+    async enumerate() { return []; }
+    async query() { return []; }
+    async act() { return { success: true, backend: 'win-uia' }; }
+    async state() { return { window: { title: 'fallback', size: { width: 1, height: 1 }, position: { x: 0, y: 0 }, focused: true }, modals: [], menus: [] }; }
+    async subscribe() { return { id: 'noop', event: 'stateChanged', unsubscribe() {} }; }
+    async disconnect() {}
+  }
+
+  class FailingChromeExtension {
+    framework = 'browser';
+    name = 'Failing Chrome Extension';
+    controlMethod = 'chrome-extension';
+    canHandle(app) { return app.framework === 'browser'; }
+    async connect() { throw new Error('extension unavailable'); }
+  }
+
+  class FailingBrowserCdp {
+    framework = 'browser';
+    name = 'Failing Browser CDP';
+    controlMethod = 'browser-cdp';
+    canHandle(app) { return app.framework === 'browser'; }
+    async connect() { throw new Error('cdp unavailable'); }
+  }
+
+  const manager = new PluginManager();
+  manager.register(new FailingChromeExtension());
+  manager.register(new FailingBrowserCdp());
+
+  const router = new ControlRouter(manager);
+  router.uiaFallback = {
+    controlMethod: 'win-uia',
+    canHandle: () => true,
+    connect: async (app) => new FakeConnection(app),
+  };
+  router.visionFallback = {
+    controlMethod: 'vision',
+    canHandle: () => false,
+    connect: async () => { throw new Error('vision unavailable'); },
+  };
+
+  const conn = await router.connect({ pid: 43, name: 'Chrome', path: 'chrome.exe', framework: 'browser', confidence: 1 });
+
+  assert.equal(conn.method, 'win-uia');
+});
+
+test('router falls through to vision when framework hooks and win-uia are unavailable', async () => {
+  class FakeConnection {
+    constructor(app) {
+      this.app = app;
+      this.connected = true;
+    }
+    async enumerate() { return []; }
+    async query() { return []; }
+    async act() { return { success: true, backend: 'vision' }; }
+    async state() { return { window: { title: 'vision', size: { width: 1, height: 1 }, position: { x: 0, y: 0 }, focused: true }, modals: [], menus: [] }; }
+    async subscribe() { return { id: 'noop', event: 'stateChanged', unsubscribe() {} }; }
+    async disconnect() {}
+  }
+
+  class FailingBrowserHook {
+    framework = 'browser';
+    name = 'Failing Browser Hook';
+    controlMethod = 'browser-cdp';
+    canHandle(app) { return app.framework === 'browser'; }
+    async connect() { throw new Error('cdp unavailable'); }
+  }
+
+  const manager = new PluginManager();
+  manager.register(new FailingBrowserHook());
+
+  const router = new ControlRouter(manager);
+  router.uiaFallback = {
+    controlMethod: 'win-uia',
+    canHandle: () => true,
+    connect: async () => { throw new Error('uia unavailable'); },
+  };
+  router.visionFallback = {
+    controlMethod: 'vision',
+    canHandle: () => true,
+    connect: async (app) => new FakeConnection(app),
+  };
+
+  const conn = await router.connect({ pid: 44, name: 'Chrome', path: 'chrome.exe', framework: 'browser', confidence: 1 });
+
+  assert.equal(conn.method, 'vision');
+});
+
+test('routed connection replays mutating actions on the next fallback when the primary method fails', async () => {
+  class FailingConnection {
+    constructor(app) {
+      this.app = app;
+      this.connected = true;
+      this.disconnectCalls = 0;
+      this.actCalls = 0;
+    }
+    async enumerate() { return []; }
+    async query() { return []; }
+    async act() {
+      this.actCalls += 1;
+      return { success: false, error: 'primary failed' };
+    }
+    async state() { return { window: { title: 'primary', size: { width: 1, height: 1 }, position: { x: 0, y: 0 }, focused: true }, modals: [], menus: [] }; }
+    async subscribe() { return { id: 'noop', event: 'stateChanged', unsubscribe() {} }; }
+    async disconnect() { this.disconnectCalls += 1; }
+  }
+
+  class WorkingConnection {
+    constructor(app) {
+      this.app = app;
+      this.connected = true;
+      this.actCalls = 0;
+    }
+    async enumerate() { return []; }
+    async query() { return []; }
+    async act(elementId, action, params) {
+      this.actCalls += 1;
+      return { success: true, backend: 'win-uia', elementId, action, params };
+    }
+    async state() { return { window: { title: 'fallback', size: { width: 1, height: 1 }, position: { x: 0, y: 0 }, focused: true }, modals: [], menus: [] }; }
+    async subscribe() { return { id: 'noop', event: 'stateChanged', unsubscribe() {} }; }
+    async disconnect() {}
+  }
+
+  class WorkingBrowserHook {
+    framework = 'browser';
+    name = 'Working Browser CDP';
+    controlMethod = 'browser-cdp';
+    constructor(connection) {
+      this.connection = connection;
+    }
+    canHandle(app) { return app.framework === 'browser'; }
+    async connect() { return this.connection; }
+  }
+
+  const primaryConnection = new FailingConnection({ pid: 45, name: 'Chrome' });
+  const fallbackConnection = new WorkingConnection({ pid: 45, name: 'Chrome' });
+
+  const manager = new PluginManager();
+  manager.register(new WorkingBrowserHook(primaryConnection));
+
+  const router = new ControlRouter(manager);
+  router.uiaFallback = {
+    controlMethod: 'win-uia',
+    canHandle: () => true,
+    connect: async () => fallbackConnection,
+  };
+  router.visionFallback = {
+    controlMethod: 'vision',
+    canHandle: () => false,
+    connect: async () => { throw new Error('vision unavailable'); },
+  };
+
+  const conn = await router.connect({ pid: 45, name: 'Chrome', path: 'chrome.exe', framework: 'browser', confidence: 1 });
+  const result = await conn.act('field-1', 'click', { x: 1, y: 2 });
+
+  assert.equal(primaryConnection.actCalls, 1);
+  assert.equal(primaryConnection.disconnectCalls, 1);
+  assert.equal(fallbackConnection.actCalls, 1);
+  assert.equal(conn.method, 'win-uia');
+  assert.equal(result.success, true);
+  assert.equal(result.backend, 'win-uia');
+});

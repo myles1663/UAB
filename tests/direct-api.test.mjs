@@ -71,6 +71,7 @@ test('connector uses direct-api when app profile advertises a direct API endpoin
     persistent: false,
     extensionBridge: false,
     loadProfiles: false,
+    autoSaveProfiles: false,
   });
 
   await connector.start();

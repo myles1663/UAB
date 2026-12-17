@@ -4,8 +4,8 @@
  * The fastest, most capable method of computer use.
  *
  * Combines ALL available data sources in speed-priority order:
- *   1. UIA Tree     (⚡ instant) — element IDs, types, states, structure
- *   2. Bounding Rects (⚡ instant) — spatial positions, sizes → spatial map
+ *   1. UIA Tree     (⚡ direct) — element IDs, types, states, structure
+ *   2. Bounding Rects (⚡ direct) — spatial positions, sizes → spatial map
  *   3. Text Reading  (⚡ fast) — TextPattern/ValuePattern content extraction
  *   4. Vision        (🐌 slow) — screenshot + Claude Vision (ONLY when needed)
  *
@@ -14,12 +14,25 @@
  *   - The spatial map REPLACES screenshots in most cases
  *   - Vision is complementary (verification, complex visuals), not primary
  *   - Every extra tool closes another gap — use ALL of them
+ *
+ * SPDX-License-Identifier: BUSL-1.1
+ * Licensor: Myles Russell Hamilton
  */
 
-import type { UABConnector } from './connector.js';
-import type { UIElement, Bounds, ActionType, ActionParams, ActionResult, AppState } from './types.js';
+import type { UIElement, Bounds, ActionType, ActionResult, AppState } from './types.js';
 import { buildSpatialMap, SpatialIndex, renderTextMap, renderJsonMap } from './spatial.js';
-import type { SpatialMap, SpatialElement, SpatialQuery } from './spatial.js';
+import type { SpatialMap, SpatialElement } from './spatial.js';
+
+// ─── UAB-like interface ─────────────────────────────────────────
+// Both UABService and UABConnector implement these methods,
+// so CompositeEngine works with either.
+
+export interface UABLike {
+  enumerate(pid: number, maxDepth?: number): Promise<UIElement[]>;
+  state(pid: number): Promise<AppState>;
+  act(pid: number, elementId: string, action: ActionType, params?: Record<string, unknown>): Promise<ActionResult>;
+  screenshot(pid: number, outputPath?: string): Promise<ActionResult>;
+}
 
 // ─── Helpers ───────────────────────────────────────────────────
 
@@ -94,10 +107,10 @@ const TEXT_BEARING_TYPES = new Set([
 // ─── Composite Engine ──────────────────────────────────────────
 
 export class CompositeEngine {
-  private connector: UABConnector;
+  private uab: UABLike;
 
-  constructor(connector: UABConnector) {
-    this.connector = connector;
+  constructor(uab: UABLike) {
+    this.uab = uab;
   }
 
   /**
@@ -120,8 +133,8 @@ export class CompositeEngine {
     // Step 1: Enumerate UI tree + get app state (parallel)
     const enumStart = Date.now();
     const [tree, appState] = await Promise.all([
-      this.connector.enumerate(pid, opts.maxDepth),
-      this.connector.state(pid),
+      this.uab.enumerate(pid, opts.maxDepth),
+      this.uab.state(pid),
     ]);
     const enumerateMs = Date.now() - enumStart;
 
@@ -159,7 +172,7 @@ export class CompositeEngine {
     if (opts.includeVision) {
       const visionStart = Date.now();
       try {
-        await this.connector.screenshot(pid);
+        await this.uab.screenshot(pid);
       } catch {
         // Vision is optional — don't fail the whole query
       }
@@ -191,8 +204,8 @@ export class CompositeEngine {
     const start = Date.now();
 
     const [tree, appState] = await Promise.all([
-      this.connector.enumerate(pid),
-      this.connector.state(pid),
+      this.uab.enumerate(pid),
+      this.uab.state(pid),
     ]);
 
     const windowBounds: Bounds = {
@@ -271,7 +284,7 @@ export class CompositeEngine {
 
     // Pick the best match (first = closest label match)
     const target = matches[0];
-    return this.connector.act(pid, target.id, 'click');
+    return this.uab.act(pid, target.id, 'click');
   }
 
   /**
@@ -287,8 +300,9 @@ export class CompositeEngine {
     }
 
     // Click to focus, then type
-    await this.connector.act(pid, target.id, 'click');
-    return this.connector.act(pid, target.id, 'type', { text });
+    const clicked = await this.uab.act(pid, target.id, 'click');
+    if (!clicked.success) return clicked;
+    return this.uab.act(pid, target.id, 'type', { text });
   }
 
   // ─── Private Helpers ─────────────────────────────────────────
@@ -308,7 +322,7 @@ export class CompositeEngine {
     textContent: Map<string, string>,
     opts: { textTypes: string[]; textReadLimit: number },
   ): Promise<void> {
-    // Step 1: Labels as text (instant — no API calls)
+    // Step 1: Labels as text (direct — no API calls)
     for (const el of index.all()) {
       if (el.label && el.label.length > 0) {
         textContent.set(el.id, el.label);
@@ -328,7 +342,7 @@ export class CompositeEngine {
 
     const results = await Promise.allSettled(
       candidates.map(el =>
-        this.connector.act(pid, el.id, 'readDocument' as ActionType)
+        this.uab.act(pid, el.id, 'readDocument' as ActionType)
           .then(r => ({ id: el.id, text: r.success ? String(r.result || '') : '' }))
           .catch(() => ({ id: el.id, text: '' }))
       ),
