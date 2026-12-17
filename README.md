@@ -1,12 +1,23 @@
 # Universal App Bridge (UAB)
 
-[![Tests](https://img.shields.io/badge/tests-172%20passing-brightgreen)]() [![Version](https://img.shields.io/badge/version-1.3.0-blue)]() [![License](https://img.shields.io/badge/license-BSL%201.1-blue)]() [![Node](https://img.shields.io/badge/node-%3E%3D18-green)]() [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue)]()
+[![Tests](https://github.com/myles1663/UAB/actions/workflows/test-metrics.yml/badge.svg)](https://github.com/myles1663/UAB/actions/workflows/test-metrics.yml) [![Version](https://img.shields.io/badge/version-1.3.1-blue)]() [![License](https://img.shields.io/badge/license-BSL%201.1-blue)]() [![Node](https://img.shields.io/badge/node-%3E%3D18-green)]() [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue)]()
 
 **Smart function discovery and framework-level desktop app control for AI agents.**
 
 UAB doesn't just automate apps — it **discovers**, **identifies**, **learns**, and **remembers** how to control every application on your system. The first time it sees an app, it figures out what framework it uses, which control method works best, and stores that knowledge for instant recall. Every subsequent interaction is faster and smarter.
 
 The runtime also exposes its discovery model directly. Embedding systems can inspect the registered framework hooks, framework-detection signatures, Concerto method inventory, and per-operation control plans instead of treating UAB as a black box.
+
+## Local development
+
+```sh
+npm ci
+npm test
+node dist/cli.js excel-probe
+node dist/cli.js excel-benchmark --rows 250 --dry-run
+```
+
+Use `npm run daemon` for the local JSON-RPC bridge on port 7900. Use `node dist/cli.js serve` for HTTP on port 3100. Both bind to loopback by default. The [Lancelot comparison](docs/lancelot-parity.md) covers the planner, fallback behavior, signed grants and live test requirements.
 
 ## One-Click Install
 
@@ -450,7 +461,8 @@ await uab.act(pid, 'input_3', 'type', { text: 'Hello' });
 
 ### Permission & Safety Model
 
-- **Risk classification:** safe / moderate / destructive
+- [Action risk classifications](data/action-risk.json) include safe, moderate and destructive operations.
+- Set `UAB_AUTHORITY_GRANT_SECRET` before startup to require signed grants for governed actions. See the [API reference](API_REFERENCE.md#permissionmanager).
 - **Rate limiting:** 100 actions/min per PID (configurable)
 - **Audit log:** Last 1000 actions with timestamps, PIDs, elements, risk levels
 - **Destructive action gating:** `close` requires explicit confirmation when blocking is enabled

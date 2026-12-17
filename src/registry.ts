@@ -166,7 +166,7 @@ export class AppRegistry {
     const profiles = apps.map(app => this.register(app));
 
     this.autoSave = saved;
-    if (this.dirty) this.save();
+    this.maybeSave();
 
     return profiles;
   }

@@ -102,13 +102,9 @@ If the user can't click a button, UAB can't click it either.
 
 ### Risk Classification
 
-Every action is classified by risk level before execution:
+The [risk manifest](data/action-risk.json) classifies reads as safe, UI changes such as clicks as moderate, and window management, invocation, email submission and unknown actions as destructive. Sensitive reads can still require a grant.
 
-| Risk Level | Actions | Default Behavior |
-|------------|---------|-----------------|
-| **Safe** | click, doubleclick, rightclick, focus, hover, scroll, screenshot, minimize, maximize, restore, move, resize | Always allowed |
-| **Moderate** | type, clear, select, check, uncheck, toggle, expand, collapse, invoke, keypress, hotkey | Allowed, logged |
-| **Destructive** | close | Configurable: allow or block |
+Set `UAB_AUTHORITY_GRANT_SECRET` before startup for [signed action checks](API_REFERENCE.md#signed-grants). Without a key, standalone uses local policy. Nonces are tracked in memory per manager. Keep the JSON-RPC daemon on a trusted local host. It listens on loopback and does not authenticate callers with the HTTP server's API key.
 
 ### Destructive Action Gating
 
@@ -339,12 +335,12 @@ If you discover a security vulnerability in UAB, please report it responsibly:
 
 ## API Key Authentication (v1.0.0)
 
-UABServer now requires API key authentication for all POST endpoints.
+Set `apiKey` or pass `--api-key` to require authentication on POST endpoints.
 
 - The API key is generated during installation and persisted locally
-- All requests must include `X-API-Key: <key>` header
+- When configured, POST requests must include `X-API-Key: <key>` header
 - GET /health is exempt (used for daemon health checks)
-- The server binds to 0.0.0.0:3100 to allow VM access, but the API key prevents unauthorized use
+- The default HTTP address is 127.0.0.1:3100. Configure access controls before changing the bind address.
 - The key is stored at:
   - Windows: `%LOCALAPPDATA%\UAB Bridge\api-key`
   - macOS: `~/Library/Application Support/UAB Bridge/api-key`

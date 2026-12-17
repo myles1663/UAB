@@ -19,6 +19,7 @@
  * }
  * ```
  */
+import { VERSION, dataDirectory } from './package-info.js';
 import { UABConnector } from './connector.js';
 import * as readline from 'readline';
 import { fileURLToPath } from 'url';
@@ -133,7 +134,7 @@ const TOOLS = [
     },
     {
         name: 'desktop_apps',
-        description: 'List previously discovered apps from the registry (instant, no scanning). Use after desktop_scan.',
+        description: 'List previously discovered apps from the registry (direct lookup, no scanning). Use after desktop_scan.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -301,7 +302,7 @@ const TOOLS = [
     },
     {
         name: 'desktop_focused',
-        description: 'Get the currently focused UI element in an app. Fast (<50ms) — useful for tracking where the cursor/focus is.',
+        description: 'Get the currently focused UI element in an app via UIA FocusedElement. Useful for tracking where the cursor/focus is.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -366,7 +367,7 @@ class UABMCPServer {
                         capabilities: { tools: {} },
                         serverInfo: {
                             name: 'uab-desktop-control',
-                            version: '1.0.0',
+                            version: VERSION,
                         },
                     });
                 case 'notifications/initialized':
@@ -522,6 +523,8 @@ class UABMCPServer {
                     result = await this.connector.smartInvoke(args.pid, args.name);
                     break;
                 case 'desktop_chain':
+                    if (!this.connector.isConnected(args.pid))
+                        await this.connector.connect(args.pid);
                     result = await this.connector.atomicChain({
                         pid: args.pid,
                         steps: args.steps,
@@ -535,7 +538,7 @@ class UABMCPServer {
                     try {
                         const { readFileSync, readdirSync } = await import('fs');
                         const { resolve: resolvePath } = await import('path');
-                        const flowDir = resolvePath(__dirname, '..', 'data', 'flow-library');
+                        const flowDir = fileURLToPath(new URL('flow-library/', dataDirectory));
                         const files = readdirSync(flowDir).filter(f => f.endsWith('.json'));
                         // Find matching flow file
                         const match = files.find(f => f.replace('.json', '').toLowerCase() === appName);
@@ -578,6 +581,8 @@ class UABMCPServer {
                     break;
                 }
                 case 'desktop_invoke': {
+                    if (this.connector.governed)
+                        throw new Error('Direct invocation unavailable in governed mode');
                     const { runPSRawInteractive: runPS } = await import('./ps-exec.js');
                     const invPid = args.pid;
                     const invName = args.name.replace(/'/g, "''");

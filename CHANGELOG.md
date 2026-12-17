@@ -4,6 +4,13 @@ All notable changes to Universal App Bridge will be documented in this file.
 
 ## [Unreleased]
 
+### Lancelot compatibility
+- Added local JSON-RPC support through `uab-daemon`, signed action grants and shared risk classifications. Local permissions remain the default without an authority key.
+- Added route health and task constraints to Concerto plans. Connector and service operations now use the router's fallback handling.
+- Added Excel readiness and workbook verification through the library, CLI and HTTP server.
+- Preserved the standalone Chrome extension bridge and added composite queries to the service. Workflows stop on denied actions.
+- See the [comparison and validation notes](docs/lancelot-parity.md) for test coverage and operational differences.
+
 ### Added
 - First-class framework hook inventory via `src/hooks.ts`, plus public connector and server exposure through `hookInventory()`, `signatureInventory()`, `concertoInventory()`, and `/info`.
 - Real `direct-api` plugin support and explicit operation planning via `src/concerto.ts` and the `/plan` endpoint.

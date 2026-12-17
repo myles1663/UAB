@@ -32,7 +32,8 @@ export { ControlRouter, RoutedConnection } from './router.js';
 // ─── Production Hardening ───────────────────────────────────────
 export { ElementCache } from './cache.js';
 export { ConnectionManager } from './connection-manager.js';
-export { PermissionManager } from './permissions.js';
+export { PermissionManager, RISK_LEVELS, RISK_TERMINOLOGY, validateRiskTerminology } from './permissions.js';
+export { canonicalGrantPayload, signUABAuthorityGrant, signUABGrantPayload, validateUABAuthorityGrant, } from './governance/grants.js';
 export { withRetry, isRetryable, retryable, withTimeout } from './retry.js';
 // ─── Spatial Map & Composite Engine ─────────────────────────────
 export { buildSpatialMap, SpatialIndex, renderTextMap, renderJsonMap } from './spatial.js';
@@ -47,8 +48,12 @@ export { QtPlugin } from './plugins/qt/index.js';
 export { GtkPlugin } from './plugins/gtk/index.js';
 export { JavaPlugin } from './plugins/java/index.js';
 export { FlutterPlugin } from './plugins/flutter/index.js';
-export { OfficePlugin } from './plugins/office/index.js';
+export { OfficePlugin, buildExcelWorkbookBenchmarkScript, probeExcelAutomation, resolveExcelWorkbookBenchmarkPaths, runExcelWorkbookBenchmark, } from './plugins/office/index.js';
 export { DirectApiPlugin } from './plugins/direct-api/index.js';
+export { BrowserPlugin, isBrowserProcess, getBrowserDisplayName } from './plugins/browser/index.js';
+export { ChromeExtPlugin } from './plugins/chrome-ext/index.js';
+export { ExtensionWSServer } from './plugins/chrome-ext/ws-server.js';
+export { VisionPlugin } from './plugins/vision/index.js';
 // ─── Environment Detection ──────────────────────────────────────
 export { detectEnvironment, getDefaults, resetEnvironment, env } from './environment.js';
 // ─── HTTP Server (Server-Side Access) ───────────────────────────

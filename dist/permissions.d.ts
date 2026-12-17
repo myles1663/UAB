@@ -1,17 +1,25 @@
 /**
- * UAB Permissions — Safety model for destructive and sensitive actions.
+ * UAB Permissions - daemon-local action safety model.
  *
- * Phase 4: Security hardening.
- * - Destructive action gating (close, delete, etc.)
- * - Rate limiting per PID
- * - Action audit logging
- * - Per-app permission overrides
+ * Keep data/action-risk.json aligned with the Lancelot Python
+ * bridge. The Python bridge is the governance-facing classifier; this layer
+ * provides the daemon's local confirmation and audit guardrails.
  */
-import type { ActionType, DetectedApp } from './types.js';
+import type { ActionType, ActionParams, DetectedApp } from './types.js';
 export type RiskLevel = 'safe' | 'moderate' | 'destructive';
+export declare const RISK_LEVELS: readonly RiskLevel[];
+export declare const RISK_TERMINOLOGY: Record<RiskLevel, {
+    toolFabric: 'low' | 'medium' | 'high';
+    governance: 'T0/T1' | 'T1/T2' | 'T3';
+}>;
+export declare function validateRiskTerminology(terminology?: Record<string, {
+    toolFabric: string;
+    governance: string;
+}>, manifest?: Record<string, unknown>): void;
 export interface PermissionCheck {
     allowed: boolean;
     riskLevel: RiskLevel;
+    reasonCode?: string;
     reason?: string;
 }
 export interface RateLimitEntry {
@@ -39,15 +47,20 @@ export interface PermissionOptions {
     maxAuditEntries?: number;
     /** PIDs that are exempt from rate limiting */
     exemptPids?: Set<number>;
+    /** HMAC key used to verify supplied central-authority UAB grants. */
+    authoritySecret?: string | Buffer;
 }
 export declare class PermissionManager {
     private options;
     private rateLimits;
     private auditLog;
     private allowedPids;
+    private usedAuthorityGrantNonces;
     constructor(options?: PermissionOptions);
+    /** Standalone callers retain local policy until an authority key is configured. */
+    get governed(): boolean;
     /** Check if an action is permitted */
-    check(pid: number, action: ActionType, app?: DetectedApp): PermissionCheck;
+    check(pid: number, action: ActionType, app?: DetectedApp, params?: ActionParams, selectorScope?: string): PermissionCheck;
     /** Record an action in the rate limiter and audit log */
     record(pid: number, action: ActionType, elementId: string, app: DetectedApp, allowed: boolean, reason?: string): void;
     /** Confirm a PID for destructive actions (after user approval) */
@@ -56,6 +69,10 @@ export declare class PermissionManager {
     revokeDestructive(pid: number): void;
     /** Get the risk level of an action */
     getRiskLevel(action: ActionType): RiskLevel;
+    requiresAuthorityGrant(action: ActionType): boolean;
+    private expectedGrantFlags;
+    private isSensitiveReadAction;
+    private isCredentialSensitiveAction;
     /** Get recent audit log entries */
     getAuditLog(limit?: number): AuditEntry[];
     /** Get audit log for a specific PID */

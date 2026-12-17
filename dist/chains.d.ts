@@ -1,7 +1,7 @@
 /**
  * UAB Action Chains — Multi-step workflow execution engine.
  *
- * Phase 4: Automation workflows.
+ * Automation workflows.
  * - Sequential action chains with verification between steps
  * - Wait-for-element conditions (poll until element appears)
  * - Conditional branching (if element exists, do X)
@@ -52,11 +52,13 @@ export interface DelayStep {
 export interface KeypressStep {
     type: 'keypress';
     key: string;
+    params?: ActionParams;
     label?: string;
 }
 export interface HotkeyStep {
     type: 'hotkey';
     keys: string[];
+    params?: ActionParams;
     label?: string;
 }
 export interface TypeTextStep {
@@ -67,6 +69,9 @@ export interface TypeTextStep {
     text: string;
     /** Clear field first */
     clearFirst?: boolean;
+    /** A separate grant for the optional clear action. */
+    clearParams?: ActionParams;
+    params?: ActionParams;
     label?: string;
 }
 export type ChainStep = ActionStep | WaitStep | ConditionalStep | DelayStep | KeypressStep | HotkeyStep | TypeTextStep;
@@ -100,9 +105,10 @@ export interface ChainResult {
     durationMs: number;
     error?: string;
 }
+type ChainRuntime = Pick<UABService, 'query' | 'act' | 'keypress' | 'hotkey'>;
 export declare class ChainExecutor {
     private uab;
-    constructor(uab: UABService);
+    constructor(uab: ChainRuntime);
     /** Execute a chain definition */
     execute(chain: ChainDefinition): Promise<ChainResult>;
     /** Execute a single step */
@@ -124,4 +130,5 @@ export declare function buildFormChain(pid: number, name: string, fields: Array<
 }>, submitSelector?: ElementSelector): ChainDefinition;
 /** Create a "navigate menu" chain (click through menu items) */
 export declare function buildMenuChain(pid: number, name: string, menuPath: string[]): ChainDefinition;
+export {};
 //# sourceMappingURL=chains.d.ts.map

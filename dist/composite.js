@@ -4,8 +4,8 @@
  * The fastest, most capable method of computer use.
  *
  * Combines ALL available data sources in speed-priority order:
- *   1. UIA Tree     (⚡ instant) — element IDs, types, states, structure
- *   2. Bounding Rects (⚡ instant) — spatial positions, sizes → spatial map
+ *   1. UIA Tree     (⚡ direct) — element IDs, types, states, structure
+ *   2. Bounding Rects (⚡ direct) — spatial positions, sizes → spatial map
  *   3. Text Reading  (⚡ fast) — TextPattern/ValuePattern content extraction
  *   4. Vision        (🐌 slow) — screenshot + Claude Vision (ONLY when needed)
  *
@@ -14,6 +14,9 @@
  *   - The spatial map REPLACES screenshots in most cases
  *   - Vision is complementary (verification, complex visuals), not primary
  *   - Every extra tool closes another gap — use ALL of them
+ *
+ * SPDX-License-Identifier: BUSL-1.1
+ * Licensor: Myles Russell Hamilton
  */
 import { buildSpatialMap, SpatialIndex, renderTextMap, renderJsonMap } from './spatial.js';
 // ─── Helpers ───────────────────────────────────────────────────
@@ -43,9 +46,9 @@ const TEXT_BEARING_TYPES = new Set([
 ]);
 // ─── Composite Engine ──────────────────────────────────────────
 export class CompositeEngine {
-    connector;
-    constructor(connector) {
-        this.connector = connector;
+    uab;
+    constructor(uab) {
+        this.uab = uab;
     }
     /**
      * Run a full composite query on a connected app.
@@ -65,8 +68,8 @@ export class CompositeEngine {
         // Step 1: Enumerate UI tree + get app state (parallel)
         const enumStart = Date.now();
         const [tree, appState] = await Promise.all([
-            this.connector.enumerate(pid, opts.maxDepth),
-            this.connector.state(pid),
+            this.uab.enumerate(pid, opts.maxDepth),
+            this.uab.state(pid),
         ]);
         const enumerateMs = Date.now() - enumStart;
         // Step 2: Build spatial map from bounding rects
@@ -99,7 +102,7 @@ export class CompositeEngine {
         if (opts.includeVision) {
             const visionStart = Date.now();
             try {
-                await this.connector.screenshot(pid);
+                await this.uab.screenshot(pid);
             }
             catch {
                 // Vision is optional — don't fail the whole query
@@ -129,8 +132,8 @@ export class CompositeEngine {
     async quickMap(pid) {
         const start = Date.now();
         const [tree, appState] = await Promise.all([
-            this.connector.enumerate(pid),
-            this.connector.state(pid),
+            this.uab.enumerate(pid),
+            this.uab.state(pid),
         ]);
         const windowBounds = {
             x: appState.window.position.x,
@@ -198,7 +201,7 @@ export class CompositeEngine {
         }
         // Pick the best match (first = closest label match)
         const target = matches[0];
-        return this.connector.act(pid, target.id, 'click');
+        return this.uab.act(pid, target.id, 'click');
     }
     /**
      * Type into the nearest matching text field.
@@ -211,8 +214,10 @@ export class CompositeEngine {
             return { success: false, error: `No text field found matching "${fieldDescription}"` };
         }
         // Click to focus, then type
-        await this.connector.act(pid, target.id, 'click');
-        return this.connector.act(pid, target.id, 'type', { text });
+        const clicked = await this.uab.act(pid, target.id, 'click');
+        if (!clicked.success)
+            return clicked;
+        return this.uab.act(pid, target.id, 'type', { text });
     }
     // ─── Private Helpers ─────────────────────────────────────────
     /**
@@ -225,7 +230,7 @@ export class CompositeEngine {
      * 3. This keeps text enrichment under 1-2 seconds instead of 80+
      */
     async enrichWithText(pid, index, textContent, opts) {
-        // Step 1: Labels as text (instant — no API calls)
+        // Step 1: Labels as text (direct — no API calls)
         for (const el of index.all()) {
             if (el.label && el.label.length > 0) {
                 textContent.set(el.id, el.label);
@@ -241,7 +246,7 @@ export class CompositeEngine {
             .slice(0, 10); // Very limited — these are slow
         if (candidates.length === 0)
             return;
-        const results = await Promise.allSettled(candidates.map(el => this.connector.act(pid, el.id, 'readDocument')
+        const results = await Promise.allSettled(candidates.map(el => this.uab.act(pid, el.id, 'readDocument')
             .then(r => ({ id: el.id, text: r.success ? String(r.result || '') : '' }))
             .catch(() => ({ id: el.id, text: '' }))));
         for (const r of results) {

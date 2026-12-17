@@ -39,6 +39,10 @@ export interface ElementSelector {
     limit?: number;
 }
 export interface ActionParams {
+    /** Signed central-authority grant for governed UAB action requests. */
+    uabAuthorityGrant?: import('./governance/grants.js').UABAuthorityGrant;
+    /** Runtime selector scope used to bind authority grants to the acted element. */
+    selectorScope?: string;
     text?: string;
     value?: string;
     direction?: 'up' | 'down' | 'left' | 'right';
@@ -165,6 +169,8 @@ export interface StateChangeEvent {
 export type StateChangeCallback = (event: StateChangeEvent) => void;
 export interface AtomicStep {
     action: 'hotkey' | 'keypress' | 'click' | 'type' | 'wait';
+    /** Optional governed action params, including a scoped UAB authority grant. */
+    params?: ActionParams;
     /** Key name for keypress */
     key?: string;
     /** Key combo for hotkey: ["alt", "m"] */
@@ -273,11 +279,47 @@ export interface ConcertoMethodDescriptor {
     control: 'precise' | 'broad' | 'spatial';
     cost: 'free' | 'api';
 }
+export interface OperationPlanScore {
+    method: ConcertoMethod;
+    score: number;
+    role: ConcertoMethodDescriptor['role'];
+    dimensions: Pick<ConcertoMethodDescriptor, 'speed' | 'outcome' | 'control' | 'cost'>;
+    notes: string[];
+}
+export interface OperationPlanRuntimeContext {
+    mode?: 'desktop' | 'server' | 'container';
+    hasDesktop?: boolean;
+    needsBridge?: boolean;
+    platform?: NodeJS.Platform;
+    framework?: FrameworkType;
+    frameworkConfidence?: number;
+    activeMethod?: ConcertoMethod;
+    preferredMethodOrder?: ConcertoMethod[];
+    availableMethods?: ConcertoMethod[];
+    directApiAvailable?: boolean;
+    visionAvailable?: boolean;
+    connectionHealthy?: boolean;
+    healthFailures?: number;
+    reconnectAttempts?: number;
+}
+export interface OperationPlanContext {
+    weights?: Partial<Record<'speed' | 'outcome' | 'control' | 'cost' | 'role' | 'affinity', number>>;
+    preferredRole?: ConcertoMethodDescriptor['role'];
+    preferredControl?: ConcertoMethodDescriptor['control'];
+    candidateMethods?: ConcertoMethod[];
+    excludedMethods?: ConcertoMethod[];
+    boosts?: Partial<Record<ConcertoMethod, number>>;
+    penalties?: Partial<Record<ConcertoMethod, number>>;
+    runtime?: OperationPlanRuntimeContext;
+    note?: string;
+}
 export interface OperationPlan {
     action: ActionType | 'describe';
     primaryMethod: ConcertoMethod;
     fallbackMethods: ConcertoMethod[];
     rationale: string;
+    scoringTrace: OperationPlanScore[];
+    runtimeEvidence: string[];
 }
 export interface ControlRoute {
     app: DetectedApp;

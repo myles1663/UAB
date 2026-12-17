@@ -47,3 +47,21 @@ test('connector exposes framework detection inventory through public API', () =>
     'wpf',
   ]);
 });
+
+test('standalone service retains Chrome extension lifecycle and fallback priority', async () => {
+  const { UABService, ExtensionWSServer } = await import('../dist/index.js');
+  const service = new UABService();
+  assert.ok(service.extensionServer instanceof ExtensionWSServer);
+  const lifecycle = [];
+  service.extensionServer.start = async () => { lifecycle.push('start'); };
+  service.extensionServer.stop = async () => { lifecycle.push('stop'); };
+  await service.start();
+  try {
+    const hooks = service.pluginManager.getHookInventory().map(item => item.id);
+    assert.ok(hooks.includes('chrome-extension'));
+    assert.ok(hooks.indexOf('chrome-extension') < hooks.indexOf('browser-cdp'));
+  } finally {
+    await service.stop();
+  }
+  assert.deepEqual(lifecycle, ['start', 'stop']);
+});

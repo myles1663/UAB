@@ -24,6 +24,11 @@ try {
 const requiredFiles = [
   'dist/index.js',
   'dist/cli.js',
+  'dist/daemon.js',
+  'dist/package-info.js',
+  'dist/governance/grants.js',
+  'dist/plugins/office/excel-automation.js',
+  'dist/plugins/win-uia/uia-metadata.js',
   'dist/connector.js',
   'dist/server.js',
   'dist/service.js',
@@ -39,6 +44,7 @@ const requiredFiles = [
   'dist/plugins/flutter/index.js',
   'dist/plugins/win-uia/index.js',
   'dist/plugins/vision/index.js',
+  'data/action-risk.json',
 ];
 
 const missing = requiredFiles.filter(file => !fs.existsSync(path.join(PKG_ROOT, file)));

@@ -89,7 +89,9 @@ export class AgentSDK {
             throw new Error(`Field "${fieldName}" not found`);
         }
         // Clear then type
-        await this.connector.act(pid, elements[0].id, 'clear');
+        const cleared = await this.connector.act(pid, elements[0].id, 'clear');
+        if (!cleared.success)
+            return cleared;
         return await this.connector.act(pid, elements[0].id, 'type', { text });
     }
     /**
@@ -150,25 +152,24 @@ export class AgentSDK {
         for (let i = 0; i < steps.length; i++) {
             const step = steps[i];
             try {
+                let result;
                 if ('click' in step) {
-                    await this.connector.smartInvoke(pid, step.click);
+                    result = await this.connector.smartInvoke(pid, step.click);
                 }
                 else if ('type' in step) {
-                    const elements = await this.connector.query(pid, { label: step.type.field, limit: 1 });
-                    if (elements.length === 0)
-                        throw new Error(`Field "${step.type.field}" not found`);
-                    await this.connector.act(pid, elements[0].id, 'clear');
-                    await this.connector.act(pid, elements[0].id, 'type', { text: step.type.text });
+                    result = await this.type(pid, step.type.field, step.type.text);
                 }
                 else if ('hotkey' in step) {
-                    await this.connector.hotkey(pid, step.hotkey);
+                    result = await this.connector.hotkey(pid, step.hotkey);
                 }
                 else if ('key' in step) {
-                    await this.connector.keypress(pid, step.key);
+                    result = await this.connector.keypress(pid, step.key);
                 }
                 else if ('wait' in step) {
                     await new Promise(r => setTimeout(r, step.wait));
                 }
+                if (result && !result.success)
+                    throw new Error(result.error || 'Workflow action failed');
                 results.push({ step: i, success: true });
             }
             catch (err) {

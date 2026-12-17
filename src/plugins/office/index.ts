@@ -31,6 +31,15 @@ import {
 } from '../../types.js';
 import { runPSJsonInteractive, runPSRawInteractive } from '../../ps-exec.js';
 import { WinUIAPlugin } from '../win-uia/index.js';
+import {
+  buildExcelChartScript,
+  buildExcelConditionalFormattingScript,
+  buildExcelPivotTableScript,
+  buildExcelWorkbookBenchmarkScript,
+  probeExcelAutomation,
+  resolveExcelWorkbookBenchmarkPaths,
+  runExcelWorkbookBenchmark,
+} from './excel-automation.js';
 
 // ─── Office App Type Identification ─────────────────────────
 
@@ -56,121 +65,22 @@ function identifyOfficeApp(app: DetectedApp): OfficeAppType {
   return OFFICE_PROCESS_MAP[name] || OFFICE_PROCESS_MAP[name + '.exe'] || 'other';
 }
 
-function escapePs(value: string): string {
-  return value.replace(/'/g, "''");
-}
-
-function normalizeAggregation(aggregation?: ActionParams['aggregation']): string {
-  switch ((aggregation || 'sum').toLowerCase()) {
-    case 'count': return '-4112'; // xlCount
-    case 'average': return '-4106'; // xlAverage
-    case 'min': return '-4139'; // xlMin
-    case 'max': return '-4136'; // xlMax
-    case 'sum':
-    default:
-      return '-4157'; // xlSum
-  }
-}
-
-function normalizeChartType(chartType?: ActionParams['chartType']): string {
-  switch ((chartType || 'column').toLowerCase()) {
-    case 'bar': return '57'; // xlBarClustered
-    case 'line': return '4'; // xlLine
-    case 'pie': return '5'; // xlPie
-    case 'area': return '1'; // xlArea
-    case 'column':
-    default:
-      return '51'; // xlColumnClustered
-  }
-}
-
-export function buildExcelPivotTableScript(pid: number, params?: ActionParams): string {
-  const sheet = escapePs(params?.sheet || '');
-  const sourceRange = escapePs(params?.sourceRange || params?.cellRange || 'A1:D10');
-  const destinationSheet = escapePs(params?.destinationSheet || sheet || 'Sheet1');
-  const destinationCell = escapePs(params?.destinationCell || 'F3');
-  const dataField = escapePs(params?.dataField || 'Value');
-  const rowFields = (params?.rowFields || []).map(escapePs);
-  const columnFields = (params?.columnFields || []).map(escapePs);
-  const aggregation = normalizeAggregation(params?.aggregation);
-
-  return `
-$ErrorActionPreference = 'Stop'
-try {
-  $xl = [Runtime.Interopservices.Marshal]::GetActiveObject('Excel.Application')
-  $wb = $xl.ActiveWorkbook
-  if (-not $wb) { throw 'No active workbook' }
-  $sourceSheet = if ('${sheet}') { $wb.Sheets.Item('${sheet}') } else { $xl.ActiveSheet }
-  $targetSheet = $wb.Sheets.Item('${destinationSheet}')
-  $source = $sourceSheet.Range('${sourceRange}')
-  $cache = $wb.PivotCaches().Create(1, $source)
-  $pivot = $cache.CreatePivotTable($targetSheet.Range('${destinationCell}'), 'UABPivotTable')
-  ${rowFields.map((field, index) => `$pivot.PivotFields('${field}').Orientation = 1; $pivot.PivotFields('${field}').Position = ${index + 1}`).join("\n  ")}
-  ${columnFields.map((field, index) => `$pivot.PivotFields('${field}').Orientation = 2; $pivot.PivotFields('${field}').Position = ${index + 1}`).join("\n  ")}
-  $null = $pivot.AddDataField($pivot.PivotFields('${dataField}'), 'Sum of ${dataField}', ${aggregation})
-  @{ success = $true; destinationSheet = $targetSheet.Name; destinationCell = '${destinationCell}'; rowFieldCount = ${rowFields.length}; columnFieldCount = ${columnFields.length} } | ConvertTo-Json -Compress
-} catch {
-  @{ success = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress
-}
-`;
-}
-
-export function buildExcelChartScript(pid: number, params?: ActionParams): string {
-  const sheet = escapePs(params?.sheet || '');
-  const sourceRange = escapePs(params?.sourceRange || params?.cellRange || 'A1:B10');
-  const chartType = normalizeChartType(params?.chartType);
-  const title = escapePs(params?.chartTitle || 'UAB Chart');
-
-  return `
-$ErrorActionPreference = 'Stop'
-try {
-  $xl = [Runtime.Interopservices.Marshal]::GetActiveObject('Excel.Application')
-  $wb = $xl.ActiveWorkbook
-  if (-not $wb) { throw 'No active workbook' }
-  $ws = if ('${sheet}') { $wb.Sheets.Item('${sheet}') } else { $xl.ActiveSheet }
-  $source = $ws.Range('${sourceRange}')
-  $chartObject = $ws.ChartObjects().Add(240, 20, 420, 260)
-  $chart = $chartObject.Chart
-  $chart.SetSourceData($source)
-  $chart.ChartType = ${chartType}
-  $chart.HasTitle = $true
-  $chart.ChartTitle.Text = '${title}'
-  @{ success = $true; sheet = $ws.Name; sourceRange = '${sourceRange}'; chartTitle = '${title}' } | ConvertTo-Json -Compress
-} catch {
-  @{ success = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress
-}
-`;
-}
-
-export function buildExcelConditionalFormattingScript(pid: number, params?: ActionParams): string {
-  const sheet = escapePs(params?.sheet || '');
-  const targetRange = escapePs(params?.targetRange || params?.cellRange || 'A1:A10');
-  const formatType = params?.formatType || 'colorScale';
-
-  const formatScript = formatType === 'dataBar'
-    ? '$null = $rng.FormatConditions.AddDatabar()'
-    : formatType === 'iconSet'
-      ? '$null = $rng.FormatConditions.AddIconSetCondition()'
-      : '$null = $rng.FormatConditions.AddColorScale(3)';
-
-  return `
-$ErrorActionPreference = 'Stop'
-try {
-  $xl = [Runtime.Interopservices.Marshal]::GetActiveObject('Excel.Application')
-  $wb = $xl.ActiveWorkbook
-  if (-not $wb) { throw 'No active workbook' }
-  $ws = if ('${sheet}') { $wb.Sheets.Item('${sheet}') } else { $xl.ActiveSheet }
-  $rng = $ws.Range('${targetRange}')
-  $rng.FormatConditions.Delete()
-  ${formatScript}
-  @{ success = $true; sheet = $ws.Name; targetRange = '${targetRange}'; formatType = '${formatType}' } | ConvertTo-Json -Compress
-} catch {
-  @{ success = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress
-}
-`;
-}
-
-// ─── Office Plugin ─────────────────────────────────────────
+export {
+  buildExcelChartScript,
+  buildExcelConditionalFormattingScript,
+  buildExcelPivotTableScript,
+  buildExcelWorkbookBenchmarkScript,
+  probeExcelAutomation,
+  resolveExcelWorkbookBenchmarkPaths,
+  runExcelWorkbookBenchmark,
+} from './excel-automation.js';
+export type {
+  ExcelAutomationProbeResult,
+  ExcelWorkbookBenchmarkManifest,
+  ExcelWorkbookBenchmarkOptions,
+  ExcelWorkbookBenchmarkPaths,
+  ExcelWorkbookBenchmarkResult,
+} from './excel-automation.js';
 
 export class OfficePlugin implements FrameworkPlugin {
   readonly framework = 'office' as const;

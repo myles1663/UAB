@@ -1,21 +1,16 @@
 /**
- * UABConnector — Framework-independent desktop app control.
+ * UABConnector - framework-independent desktop app control.
  *
- * This is the public API that ANY agent framework can use:
- *   - Claude Code (via Bash → CLI)
- *   - Codex CLI (via Bash → CLI)
- *   - Custom agents (import as library)
- *   - MD-only agents (via CLI JSON output)
- *   - Kai Telegram bot (via service mode)
+ * Public API surfaces:
+ *   - Library import for TypeScript callers
+ *   - CLI commands with JSON output
+ *   - HTTP service mode through UABServer
  *
- * NOTE: Synced from UAB standalone repo. ClaudeClaw references renamed to Kai.
- *
- * Design principles:
- *   - ZERO dependencies on any agent framework (no Grammy, no SQLite)
- *   - Instantiable (not singleton) — each consumer gets its own instance
- *   - In-memory registry for fast lookups, JSON profiles for persistence
+ * Design constraints:
+ *   - No dependency on a specific agent framework
+ *   - Instantiable rather than singleton-bound
+ *   - In-memory registry for lookups, JSON profiles for persistence
  *   - Returns plain JSON-serializable objects
- *   - Scales to 1000+ apps (Map lookups, lazy scanning)
  *
  * @example
  * ```ts
@@ -43,7 +38,7 @@
  */
 import { AppRegistry } from './registry.js';
 import type { AppProfile } from './registry.js';
-import type { UIElement, ElementSelector, ActionType, ActionParams, ActionResult, AppState, FocusedElementInfo, PathSelector, AtomicChainDef, AtomicChainResult, SmartResolveResult, StateChangeEvent, FrameworkHookDescriptor } from './types.js';
+import type { UIElement, ElementSelector, ActionType, ActionParams, ActionResult, AppState, FocusedElementInfo, PathSelector, AtomicChainDef, AtomicChainResult, SmartResolveResult, StateChangeEvent, FrameworkHookDescriptor, OperationPlanContext } from './types.js';
 import type { FrameworkSignature } from './detector.js';
 import { CompositeEngine } from './composite.js';
 import type { CompositeResult, CompositeOptions } from './composite.js';
@@ -57,8 +52,12 @@ export interface ConnectorOptions {
     extensionBridge?: boolean;
     /** Load existing profiles on start. Default: true */
     loadProfiles?: boolean;
+    /** Save profile changes to disk. Defaults to true. */
+    autoSaveProfiles?: boolean;
     /** Max actions per minute per PID (rate limiting). Default: auto-detected from environment */
     rateLimit?: number;
+    /** HMAC key used to validate supplied central-authority UAB grants. */
+    authoritySecret?: string | Buffer;
     /** Force a specific runtime mode instead of auto-detecting. */
     mode?: 'desktop' | 'server' | 'container';
 }
@@ -85,6 +84,7 @@ export declare class UABConnector {
     start(): Promise<void>;
     /** Stop the connector and release all resources. */
     stop(): Promise<void>;
+    get governed(): boolean;
     /** Is the connector running? */
     get running(): boolean;
     /**
@@ -93,7 +93,7 @@ export declare class UABConnector {
      */
     scan(electronOnly?: boolean): Promise<AppProfile[]>;
     /**
-     * List known apps from registry (no scan — instant).
+     * List known apps from registry (direct lookup, no scan).
      * Call scan() first to populate, or load() to restore saved profiles.
      */
     apps(): AppProfile[];
@@ -130,26 +130,22 @@ export declare class UABConnector {
     /** Get current app state. */
     state(pid: number): Promise<AppState>;
     /** Send a single keypress. */
-    keypress(pid: number, key: string): Promise<ActionResult>;
+    keypress(pid: number, key: string, params?: ActionParams): Promise<ActionResult>;
     /** Send a hotkey combination (e.g., "ctrl+s" or ['ctrl', 's']). */
-    hotkey(pid: number, keys: string | string[]): Promise<ActionResult>;
-    /** P6 raw input injection — drag along a waypoint path. */
+    hotkey(pid: number, keys: string | string[], params?: ActionParams): Promise<ActionResult>;
+    /** P6 raw input injection - drag along a waypoint path. */
     drag(pid: number, path: Array<{
         x: number;
         y: number;
-    }>, stepDelay?: number, button?: 'left' | 'middle' | 'right'): Promise<ActionResult>;
-    /** P6 raw input injection — scroll at absolute coordinates. */
-    scroll(pid: number, x: number, y: number, amount: number): Promise<ActionResult>;
+    }>, stepDelay?: number, button?: 'left' | 'middle' | 'right', params?: ActionParams): Promise<ActionResult>;
+    /** P6 raw input injection - scroll at absolute coordinates. */
+    scroll(pid: number, x: number, y: number, amount: number, params?: ActionParams): Promise<ActionResult>;
     /** Window management (minimize, maximize, restore, close, move, resize). */
-    window(pid: number, action: string, params?: {
-        x?: number;
-        y?: number;
-        width?: number;
-        height?: number;
-    }): Promise<ActionResult>;
+    window(pid: number, action: string, params?: ActionParams): Promise<ActionResult>;
     /** Capture a screenshot of the app window. Returns path + base64 data. */
-    screenshot(pid: number, outputPath?: string): Promise<ActionResult>;
-    planOperation(pid: number, action: ActionType | 'describe'): import("./types.js").OperationPlan;
+    screenshot(pid: number, outputPath?: string, params?: ActionParams): Promise<ActionResult>;
+    planOperation(pid: number, action: ActionType | 'describe', context?: OperationPlanContext): import("./types.js").OperationPlan;
+    private buildOperationPlanContext;
     /** Get cache hit statistics. */
     cacheStats(): {
         hitRate: number;
@@ -171,6 +167,10 @@ export declare class UABConnector {
         failures: number;
         method: string;
     }[];
+    /** Get active connections in a daemon-friendly summary shape. */
+    getConnections(): ConnectionInfo[];
+    /** Force a health-check sweep in persistent mode. */
+    runHealthChecks(): Promise<void>;
     private ensureStarted;
     private ensureConnected;
     private extractExe;
@@ -178,7 +178,7 @@ export declare class UABConnector {
     get composite(): CompositeEngine;
     private _composite;
     /**
-     * Build a spatial map of the app — bounding rects organized into rows/columns.
+     * Build a spatial map of the app - bounding rects organized into rows/columns.
      * This is FASTER than screenshots and gives AI structured positional data.
      */
     spatialMap(pid: number, options?: CompositeOptions): Promise<CompositeResult>;
@@ -193,7 +193,7 @@ export declare class UABConnector {
      */
     findByDescription(pid: number, description: string): Promise<SpatialElement[]>;
     /**
-     * Get the currently focused element in a window — <50ms via UIA FocusedElement.
+     * Get the currently focused element in a window via UIA FocusedElement.
      * No connection required; works with any visible window.
      */
     focused(pid: number): Promise<FocusedElementInfo>;
@@ -255,13 +255,14 @@ export declare class UABConnector {
      *   5. ExpandCollapsePattern
      *   6. TogglePattern
      *
-     * This is the "it just works" method — if the element is visible, we WILL activate it.
+     * Last-resort activation path for visible controls after structured methods fail.
      */
     smartInvoke(pid: number, name: string, options?: {
         parent?: string;
         type?: string;
         occurrence?: 'first' | 'last' | number;
-    }): Promise<SmartResolveResult>;
+    }, params?: ActionParams): Promise<SmartResolveResult>;
+    private enforcePermission;
     /** Count elements recursively. */
     countElements(elements: UIElement[]): number;
     /** Flatten UI tree for display. */

@@ -10,7 +10,7 @@
  *
  * New commands (connector layer):
  *   node dist/uab/cli.js scan              — Detect apps + save to registry
- *   node dist/uab/cli.js apps              — List known apps from registry (instant)
+ *   node dist/uab/cli.js apps              — List known apps from registry (direct lookup, no scan)
  *   node dist/uab/cli.js find <name>       — Search registry, fallback to live detect
  *   node dist/uab/cli.js profiles          — Show registry file info
  *

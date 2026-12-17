@@ -1,10 +1,10 @@
 /**
- * UAB Service — Singleton service managing the Universal App Bridge lifecycle.
+ * UAB Service - singleton service managing the Universal App Bridge lifecycle.
  *
- * Framework-agnostic: import this module from Kai, Lancelot,
- * or any other AI agent runtime to get desktop app control.
+ * Framework-agnostic: import this module from any host runtime that needs
+ * desktop app control.
  *
- * Phase 4 enhancements:
+ * Production hardening modules:
  *   - Connection Manager with health monitoring & auto-reconnect
  *   - Smart Element Cache with TTL & invalidation
  *   - Permission/Safety model for destructive actions
@@ -27,17 +27,21 @@ import { ElectronPlugin } from './plugins/electron/index.js';
 import { BrowserPlugin } from './plugins/browser/index.js';
 import { ChromeExtPlugin } from './plugins/chrome-ext/index.js';
 import { ExtensionWSServer } from './plugins/chrome-ext/ws-server.js';
+import { DirectApiPlugin } from './plugins/direct-api/index.js';
 import { WinUIAPlugin } from './plugins/win-uia/index.js';
 import { QtPlugin } from './plugins/qt/index.js';
 import { GtkPlugin } from './plugins/gtk/index.js';
 import { JavaPlugin } from './plugins/java/index.js';
 import { FlutterPlugin } from './plugins/flutter/index.js';
 import { OfficePlugin } from './plugins/office/index.js';
+import { VisionPlugin } from './plugins/vision/index.js';
 import { ControlRouter, RoutedConnection } from './router.js';
 import { ConnectionManager } from './connection-manager.js';
 import { ElementCache } from './cache.js';
-import { PermissionManager } from './permissions.js';
+import { PermissionManager, type PermissionOptions } from './permissions.js';
 import { ChainExecutor, type ChainDefinition, type ChainResult } from './chains.js';
+import { CompositeEngine, type CompositeOptions, type CompositeResult } from './composite.js';
+import type { SpatialElement } from './spatial.js';
 import { withRetry } from './retry.js';
 import type {
   DetectedApp, UIElement, ElementSelector,
@@ -53,28 +57,24 @@ export class UABService {
   private router: ControlRouter;
   private _running = false;
 
-  // Phase 4: Production hardening modules
+  // Production hardening modules
   private connectionMgr: ConnectionManager;
   private cache: ElementCache;
   readonly permissions: PermissionManager;
+  readonly extensionServer = new ExtensionWSServer();
   private chainExecutor: ChainExecutor;
+  private _composite: CompositeEngine | null = null;
 
-  // Phase 5: Chrome Extension bridge
-  readonly extensionServer: ExtensionWSServer;
-
-  constructor() {
+  constructor(options?: PermissionOptions) {
     this.detector = new FrameworkDetector();
     this.pluginManager = new PluginManager();
     this.router = new ControlRouter(this.pluginManager);
 
-    // Phase 4 modules
+    // Production hardening modules
     this.connectionMgr = new ConnectionManager(this.router);
     this.cache = new ElementCache();
-    this.permissions = new PermissionManager();
+    this.permissions = new PermissionManager(options);
     this.chainExecutor = new ChainExecutor(this);
-
-    // Phase 5: Chrome Extension WebSocket bridge
-    this.extensionServer = new ExtensionWSServer();
   }
 
   get running(): boolean { return this._running; }
@@ -99,17 +99,17 @@ export class UABService {
       });
     }
 
-    // Register framework plugins (priority order: specific -> generic)
-    // ChromeExtPlugin is highest priority for browsers — no relaunch needed!
-    this.pluginManager.register(new ChromeExtPlugin(this.extensionServer));  // Extension bridge (no relaunch)
-    this.pluginManager.register(new BrowserPlugin());     // CDP -- fallback (needs relaunch)
-    this.pluginManager.register(new ElectronPlugin());    // CDP -- best for Electron
+    this.pluginManager.register(new DirectApiPlugin());
+    this.pluginManager.register(new ChromeExtPlugin(this.extensionServer));
+    this.pluginManager.register(new BrowserPlugin());
+    this.pluginManager.register(new ElectronPlugin());
     this.pluginManager.register(new OfficePlugin());      // Office (Word/Excel/PPT) + document content
     this.pluginManager.register(new QtPlugin());          // Qt via UIA
     this.pluginManager.register(new GtkPlugin());         // GTK via UIA
     this.pluginManager.register(new JavaPlugin());        // Java via JAB->UIA
     this.pluginManager.register(new FlutterPlugin());     // Flutter via UIA
     this.pluginManager.register(new WinUIAPlugin());      // Universal Windows fallback
+    this.pluginManager.register(new VisionPlugin());      // Vision + Claude AI (last resort)
 
     // Start connection health monitoring
     this.connectionMgr.startMonitoring();
@@ -218,11 +218,11 @@ export class UABService {
     const cached = this.cache.getTree(pid);
     if (cached) return cached;
 
-    const route = this.router.getRoute(pid);
-    if (!route) throw new Error(`Not connected to PID ${pid}`);
+    const connection = this.router.getConnection(pid);
+    if (!connection) throw new Error(`Not connected to PID ${pid}`);
 
     const tree = await withRetry(
-      () => route.connection.enumerate(),
+      () => connection.enumerate(),
       { maxRetries: 1, label: `enumerate-${pid}` },
     );
 
@@ -236,11 +236,11 @@ export class UABService {
     const cached = this.cache.getQuery(pid, selector);
     if (cached) return cached;
 
-    const route = this.router.getRoute(pid);
-    if (!route) throw new Error(`Not connected to PID ${pid}`);
+    const connection = this.router.getConnection(pid);
+    if (!connection) throw new Error(`Not connected to PID ${pid}`);
 
     const results = await withRetry(
-      () => route.connection.query(selector),
+      () => connection.query(selector),
       { maxRetries: 1, label: `query-${pid}` },
     );
 
@@ -251,17 +251,19 @@ export class UABService {
   /** Perform an action on a UI element (with permission check + cache invalidation) */
   async act(pid: number, elementId: string, action: ActionType, params?: ActionParams): Promise<ActionResult> {
     const route = this.router.getRoute(pid);
+    const connection = this.router.getConnection(pid);
     if (!route) throw new Error(`Not connected to PID ${pid}`);
+    if (!connection) throw new Error(`Not connected to PID ${pid}`);
 
     // Permission check
-    const check = this.permissions.check(pid, action, route.app);
+    const check = this.permissions.check(pid, action, route.app, params, elementId);
     this.permissions.record(pid, action, elementId, route.app, check.allowed, check.reason);
     if (!check.allowed) {
       return { success: false, error: check.reason };
     }
 
     const result = await withRetry(
-      () => route.connection.act(elementId, action, params),
+      () => connection.act(elementId, action, params),
       { maxRetries: 1, label: `act-${pid}-${action}` },
     );
 
@@ -278,11 +280,11 @@ export class UABService {
     const cached = this.cache.getState(pid);
     if (cached) return cached as AppState;
 
-    const route = this.router.getRoute(pid);
-    if (!route) throw new Error(`Not connected to PID ${pid}`);
+    const connection = this.router.getConnection(pid);
+    if (!connection) throw new Error(`Not connected to PID ${pid}`);
 
     const appState = await withRetry(
-      () => route.connection.state(),
+      () => connection.state(),
       { maxRetries: 1, label: `state-${pid}` },
     );
 
@@ -290,85 +292,65 @@ export class UABService {
     return appState;
   }
 
-  // ─── Phase 3: Keyboard Input ────────────────────────────────────
+  // ─── Keyboard Input ─────────────────────────────────────────────
 
   /** Send a single keypress to a connected app */
-  async keypress(pid: number, key: string): Promise<ActionResult> {
-    const route = this.router.getRoute(pid);
-    if (!route) throw new Error(`Not connected to PID ${pid}`);
-    const result = await route.connection.act('', 'keypress', { key });
-    this.cache.invalidateIfNeeded(pid, 'keypress');
-    return result;
+  async keypress(pid: number, key: string, params?: ActionParams): Promise<ActionResult> {
+    return this.act(pid, '', 'keypress', { ...params, key });
   }
 
   /** Send a hotkey combination to a connected app (e.g., ['ctrl', 's']) */
-  async hotkey(pid: number, keys: string[]): Promise<ActionResult> {
-    const route = this.router.getRoute(pid);
-    if (!route) throw new Error(`Not connected to PID ${pid}`);
-    const result = await route.connection.act('', 'hotkey', { keys });
-    this.cache.invalidateIfNeeded(pid, 'hotkey');
-    return result;
+  async hotkey(pid: number, keys: string[], params?: ActionParams): Promise<ActionResult> {
+    return this.act(pid, '', 'hotkey', { ...params, keys });
   }
 
-  // ─── Phase 3: Window Management ──────────────────────────────────
+  // ─── Window Management ──────────────────────────────────────────
 
   /** Minimize a window */
-  async minimize(pid: number): Promise<ActionResult> {
-    const route = this.router.getRoute(pid);
-    if (!route) throw new Error(`Not connected to PID ${pid}`);
-    return route.connection.act('', 'minimize');
+  async minimize(pid: number, params?: ActionParams): Promise<ActionResult> {
+    return this.act(pid, '', 'minimize', params);
   }
 
   /** Maximize a window */
-  async maximize(pid: number): Promise<ActionResult> {
-    const route = this.router.getRoute(pid);
-    if (!route) throw new Error(`Not connected to PID ${pid}`);
-    return route.connection.act('', 'maximize');
+  async maximize(pid: number, params?: ActionParams): Promise<ActionResult> {
+    return this.act(pid, '', 'maximize', params);
   }
 
   /** Restore a window from min/max */
-  async restore(pid: number): Promise<ActionResult> {
-    const route = this.router.getRoute(pid);
-    if (!route) throw new Error(`Not connected to PID ${pid}`);
-    return route.connection.act('', 'restore');
+  async restore(pid: number, params?: ActionParams): Promise<ActionResult> {
+    return this.act(pid, '', 'restore', params);
   }
 
   /** Close a window gracefully */
-  async closeWindow(pid: number): Promise<ActionResult> {
-    return this.act(pid, '', 'close'); // Goes through permission check
+  async closeWindow(pid: number, params?: ActionParams): Promise<ActionResult> {
+    return this.act(pid, '', 'close', params);
   }
 
   /** Move a window to (x, y) */
-  async moveWindow(pid: number, x: number, y: number): Promise<ActionResult> {
-    const route = this.router.getRoute(pid);
-    if (!route) throw new Error(`Not connected to PID ${pid}`);
-    return route.connection.act('', 'move', { x, y });
+  async moveWindow(pid: number, x: number, y: number, params?: ActionParams): Promise<ActionResult> {
+    return this.act(pid, '', 'move', { ...params, x, y });
   }
 
   /** Resize a window to (width, height) */
-  async resizeWindow(pid: number, width: number, height: number): Promise<ActionResult> {
-    const route = this.router.getRoute(pid);
-    if (!route) throw new Error(`Not connected to PID ${pid}`);
-    return route.connection.act('', 'resize', { width, height });
+  async resizeWindow(pid: number, width: number, height: number, params?: ActionParams): Promise<ActionResult> {
+    return this.act(pid, '', 'resize', { ...params, width, height });
   }
 
-  // ─── Phase 3: Screenshot ──────────────────────────────────────
+  // ─── Screenshot ────────────────────────────────────────────────
 
   /** Capture a screenshot of a connected app's window */
-  async screenshot(pid: number, outputPath?: string): Promise<ActionResult> {
-    const route = this.router.getRoute(pid);
-    if (!route) throw new Error(`Not connected to PID ${pid}`);
-    return route.connection.act('', 'screenshot', { outputPath });
+  async screenshot(pid: number, outputPath?: string, params?: ActionParams): Promise<ActionResult> {
+    return this.act(pid, '', 'screenshot', { ...params, outputPath });
   }
 
-  // ─── Phase 4: Action Chains ───────────────────────────────────
+  // ─── Action Chains ─────────────────────────────────────────────
 
   /** Execute a multi-step action chain */
   async executeChain(chain: ChainDefinition): Promise<ChainResult> {
     return this.chainExecutor.execute(chain);
   }
 
-  // ─── Phase 4: Health & Diagnostics ─────────────────────────────
+  // ─── Health & Diagnostics ──────────────────────────────────────
 
   /** Get connection health summary */
   getHealthSummary(): Array<{
@@ -394,6 +376,31 @@ export class UABService {
   /** Trigger a manual health check on all connections */
   async checkHealth(): Promise<void> {
     await this.connectionMgr.runHealthChecks();
+  }
+
+  // ─── Composite / Spatial Map ──────────────────────────────────
+
+  /** Lazy-init composite engine (depends on this service being started). */
+  private get composite(): CompositeEngine {
+    if (!this._composite) {
+      this._composite = new CompositeEngine(this);
+    }
+    return this._composite;
+  }
+
+  /** Get a full spatial map with text enrichment for a connected app. */
+  async spatialMap(pid: number, options?: CompositeOptions): Promise<CompositeResult> {
+    return this.composite.query(pid, options);
+  }
+
+  /** Generate a text-based UI map for AI consumption (replaces screenshots). */
+  async textMap(pid: number, format?: 'detailed' | 'compact' | 'json'): Promise<{ text: string; timing: number }> {
+    return this.composite.textMap(pid, { format });
+  }
+
+  /** Find UI elements by natural language description using spatial map. */
+  async findByDescription(pid: number, description: string): Promise<SpatialElement[]> {
+    return this.composite.findElement(pid, description);
   }
 
   // ─── Convenience ────────────────────────────────────────────────
